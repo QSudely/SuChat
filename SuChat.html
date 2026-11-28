@@ -2956,7 +2956,8 @@
             position: relative;
             touch-action: pan-y;
             overflow: visible;
-            will-change: opacity;
+            /* 不再对每条消息声明 will-change：几十个气泡各占一个合成层，
+               移动端显存与合成开销明显（且这里没有任何 opacity 动画） */
         }
         @supports not ((-webkit-touch-callout: none) and (pointer: coarse)) {
             /* 桌面端（带精确指针 + 不支持 touch-callout）：启用 backdrop-filter + 完整交互 */
@@ -4053,12 +4054,12 @@
                 backdrop-filter: none !important;
                 -webkit-backdrop-filter: none !important;
             }
-            /* 滚动容器启用硬件加速 */
+            /* 滚动容器启用硬件加速（只保留 translateZ(0)；
+               常驻 will-change: transform 会让超长列表提前分配大纹理，移动端反而更吃内存） */
             .session-list,
             .chat-messages {
                 transform: translateZ(0);
                 -webkit-transform: translateZ(0);
-                will-change: transform;
             }
             /* 减少动画持续时间，降低掉帧概率 */
             .msg { animation-duration: 0.18s !important; }
@@ -8045,11 +8046,13 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
             // saveData 防抖：300ms 内的多次调用合并为一次，避免每条消息都同步写 localStorage
             let _saveDataTimer = null;
             let _saveDataImmediate = false; // 标记是否需要立即写入（如删除好友等关键操作）
+            let _coldBackupScheduled = false;
+            let _pendingColdBackup = null;
             function saveData(opts) {
                 // 关键操作（如删除好友、重置账号、账号切换）需要立即同步写入，并等待完成
                 if (opts && opts.immediate) {
                     if (_saveDataTimer) { clearTimeout(_saveDataTimer); _saveDataTimer = null; }
-                    return _saveDataImpl(); // 返回 Promise，让调用方可等待
+                    return _saveDataImpl(true); // 返回 Promise，让调用方可等待
                 }
                 // 防抖：延迟 300ms 合并
                 if (_saveDataTimer) clearTimeout(_saveDataTimer);
@@ -8059,7 +8062,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 }, 300);
                 return Promise.resolve(); // 非立即模式返回已解决的 Promise
             }
-            function _saveDataImpl() {
+            function _saveDataImpl(immediate) {
                 // 1) 保存新增的 fileData 到 IDB（只保存还没存过的，避免每次遍历全部消息）
                 for (let sid in sessions) {
                     const msgs = sessions[sid].messages || [];
@@ -8101,7 +8104,10 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     myCreatedAt: myCreatedAt || Date.now(),
                     plugins
                 };
-                // 3b) 同步写 localStorage 冷备份：剥离 fileData 和 sticker base64，确保配额不超限
+                // 3b) localStorage 冷备份：剥离 fileData 和 sticker base64，确保配额不超限
+                //     这是纯同步的全量序列化（几十 KB ~ 数 MB），放在主线程会直接卡住交互；
+                //     IDB 主数据已在下面立即写入，冷备份晚一点不影响数据安全，因此下沉到空闲时段。
+                const _doColdBackup = () => {
                 try {
                     const slimSessions = {};
                     for (let sid in sessions) {
@@ -8138,6 +8144,24 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         saveAccounts(accs);
                     }
                 } catch (e) {}
+                };
+                // 合并同一批内的多次保存，空闲时只跑最后一次；关键操作（immediate）仍然同步写，保证切号/重载前已落盘
+                if (immediate) {
+                    try { _doColdBackup(); } catch (e) {}
+                } else {
+                    _pendingColdBackup = _doColdBackup;
+                    if (!_coldBackupScheduled) {
+                        _coldBackupScheduled = true;
+                        const run = () => {
+                            _coldBackupScheduled = false;
+                            const fn = _pendingColdBackup;
+                            _pendingColdBackup = null;
+                            if (fn) { try { fn(); } catch (e) {} }
+                        };
+                        if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 2000 });
+                        else setTimeout(run, 200);
+                    }
+                }
                 // 3a) 写 IDB meta（返回 Promise，让调用方可等待完成）
                 return idbMetaPut(data).catch(e => {
                     console.warn('[saveData] IDB meta 写入失败:', e);
@@ -8633,16 +8657,25 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
             function updateOnlineStatus() {
                 // 不再根据 conn.open 清理连接，避免入站连接在握手阶段被误删
                 // 连接的清理交给 close/error 事件和心跳超时机制
+                let changed = false;
                 for (let sid in sessions) {
                     if (sessions[sid].type === 'private') {
                         if (sid === myPeerId) continue;
-                        sessions[sid].online = _peerIsOnline(sid);
+                        const next = _peerIsOnline(sid);
+                        if (sessions[sid].online !== next) {
+                            sessions[sid].online = next;
+                            changed = true;
+                        }
                     }
                 }
-                renderSessions();
+                // 心跳每 5 秒跑一次：状态没变就不重建会话列表（原来会无条件全量重建）
+                if (changed) renderSessions();
                 if (currentChatId && sessions[currentChatId]) {
-                    chatStatus.textContent = sessions[currentChatId].online ? '在线' : '离线';
-                    chatStatus.className = 'c-status' + (sessions[currentChatId].online ? '' : ' offline');
+                    const online = sessions[currentChatId].online;
+                    const nextClass = 'c-status' + (online ? '' : ' offline');
+                    const nextText = online ? '在线' : '离线';
+                    if (chatStatus.textContent !== nextText) chatStatus.textContent = nextText;
+                    if (chatStatus.className !== nextClass) chatStatus.className = nextClass;
                 }
             }
 
@@ -8681,7 +8714,11 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     return false;
                 });
                 if (keys.length === 0) {
-                    sessionList.innerHTML = '<div class="empty-state">' + _tf(sessionSearchKeyword ? '未找到匹配的好友' : '暂无会话', { source: 'empty_state' }) + '</div>';
+                    const emptyHtml = '<div class="empty-state">' + _tf(sessionSearchKeyword ? '未找到匹配的好友' : '暂无会话', { source: 'empty_state' }) + '</div>';
+                    if (sessionList._sig !== 'EMPTY' || sessionList.childElementCount === 0) {
+                        sessionList._sig = 'EMPTY';
+                        sessionList.innerHTML = emptyHtml;
+                    }
                     return;
                 }
                 let sorted = keys.slice().sort((a, b) => {
@@ -8696,6 +8733,21 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         .messages.length - 1].time : 0;
                     return tb - ta;
                 });
+                // 渲染签名：会话顺序 / 在线 / 未读 / 置顶 / 名称 / 最后一条 都参与比较，
+                // 完全一致时跳过 DOM 重建（心跳、重复 renderAll 不再产生无意义的重排）
+                const sig = sorted.map(id => {
+                    const s = sessions[id];
+                    const last = s.messages && s.messages.length > 0 ? s.messages[s.messages.length - 1] : null;
+                    const lastKey = last ? ((last.time || 0) + ':' + (last.file ? ('F' + (last.file.name || '') + (last.file.size || 0)) : (last.text || '').slice(0, 30))) : '';
+                    return id + ',' + (s.online ? 1 : 0) + ',' + (s.unread || 0) + ',' + (s._pinned ? 1 : 0) + ',' +
+                        getSessionDisplayName(id) + ',' + (s.avatar ? 1 : 0) + ',' + lastKey;
+                }).join('~');
+                if (sig === sessionList._sig && sessionList.childElementCount > 0) {
+                    updateSessionBadge();
+                    return;
+                }
+                sessionList._sig = sig;
+
                 let html = '';
                 for (let id of sorted) {
                     const s = sessions[id];
@@ -8727,12 +8779,15 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         `;
                 }
                 sessionList.innerHTML = html;
-                document.querySelectorAll('.session-item').forEach(el => {
-                    el.addEventListener('click', function() {
-                        const id = this.dataset.id;
-                        openChat(id);
+                // 事件委托：只在容器上绑一次，避免每次重建都给每个会话重复绑定点击事件
+                if (!sessionList._clickBound) {
+                    sessionList._clickBound = true;
+                    sessionList.addEventListener('click', function(e) {
+                        const item = e.target.closest('.session-item');
+                        if (!item || !item.dataset.id) return;
+                        openChat(item.dataset.id);
                     });
-                });
+                }
                 updateSessionBadge();
             }
 
@@ -8837,10 +8892,11 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
             }
 
             // ----- 消息渲染（核心，含单击/双击绑定） -----
-            // 分页窗口：每个会话记录当前可见窗口的起始索引（含），未设置时默认显示最近 60 条
-            // 窗口模型：[_winStart, len)，上拉加载更早 60 条（_winStart 减小），回到底部折叠回最近 60 条
+            // 分页窗口：每个会话记录当前可见窗口的起始索引（含），未设置时默认显示最近 40 条
+            // 窗口模型：[_winStart, len)，上拉加载更早 40 条（_winStart 减小），回到底部折叠回最近 40 条
+            // 40 条在 390px 宽移动端已能覆盖 2~3 屏，同时把单次渲染的 DOM/监听器数量再降三分之一
             if (!window._chatWinStart) window._chatWinStart = {};
-            const CHAT_PAGE_SIZE = 60;
+            const CHAT_PAGE_SIZE = 40;
 
             function renderChatMessages(sessionId, forceBottom) {
                 // 每次重渲染都先移除进入动画 class，避免非"进入面板"场景（在线/离线、文件传输等）触发闪烁
@@ -8869,15 +8925,43 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 const startIdx = window._chatWinStart[sessionId];
                 const willScrollToBottom = forceBottom || wasAtBottom;
 
+                // 渲染签名：可见窗口内每条消息的关键字段 + 窗口起点。
+                // 一致时说明 DOM 内容不会有变化（常见于 renderAll / 心跳 / 传输进度等重复调用），
+                // 直接跳过整段 innerHTML 重建与事件重绑，只按需贴底。
+                if (!window._chatRenderSig) window._chatRenderSig = {};
+                {
+                    const sigParts = [];
+                    for (let i = startIdx; i < len; i++) {
+                        const m = s.messages[i];
+                        if (!m || m._isBg === true) continue;
+                        const f = m.file ? ((m.file.name || '') + ',' + (m.file.size || 0) + ',' + (m.file.type || '')) : '';
+                        const q = m.quote ? ((m.quote.time || 0) + ',' + (m.quote.peerId || '') + ',' + (m.quote.text || '')) : '';
+                        const ts = m._transferState
+                            ? ((m._transferState.phase || '') + ',' + Math.round(m._transferState.progress || 0))
+                            : '';
+                        sigParts.push(i + '|' + (m.time || 0) + '|' + (m.text || '') + '|' + f + '|' + q + '|' + ts +
+                            '|' + (m._sendFailed ? 1 : 0) + (m._recvFailed ? 1 : 0) + '|' + (m.sender || '') + '|' + (m.peerId || ''));
+                    }
+                    const sig = sessionId + '#' + startIdx + '#' + sigParts.join('~');
+                    if (window._chatRenderSig[sessionId] === sig && chatMessages.childElementCount > 0) {
+                        if (willScrollToBottom) scrollToBottom(chatMessages);
+                        return;
+                    }
+                    window._chatRenderSig[sessionId] = sig;
+                }
+
                 // 为每条消息生成唯一ID（基于时间+索引）——索引必须等于 s.messages 数组真实下标
                 let html = '';
                 // 收集需要异步从 IDB 加载的文件消息（渲染后批量 patch DOM）
                 const _needAsyncLoad = [];
+                // 只收集需要进度条/失败角标的消息，避免渲染后全量 querySelectorAll('.msg')
+                const _needBadge = [];
                 for (let i = startIdx; i < len; i++) {
                     const msg = s.messages[i];
                     // 跳过聊天背景占位消息（不在聊天面板中渲染）
                     if (msg && msg._isBg === true) continue;
                     const msgId = 'msg_' + sessionId + '_' + (msg.time || Date.now()) + '_' + i;
+                    if (msg._transferState || msg._sendFailed || msg._recvFailed) _needBadge.push({ msgId: msgId, msg: msg });
                     const isSelf = msg.sender === 'me' || msg.peerId === myPeerId;
                     // 名称动态查询：自己用 myName，对方用 getSessionDisplayName（防止对方改名后历史消息还显示旧名）
                     const msgPeerId = isSelf ? myPeerId : (msg.peerId || sessionId);
@@ -9117,19 +9201,13 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     });
                 }
 
-                // ---- 渲染进度条覆盖层（对有 _transferState 的消息一次性挂上去） + 失败角标 ----
-                if (s && s.messages) {
-                    const msgs = s.messages;
-                    chatMessages.querySelectorAll('.msg').forEach(el => {
-                        const t = parseInt(el.dataset.time, 10);
-                        const idxStr = el.dataset.msgid ? el.dataset.msgid.split('_').pop() : null;
-                        const m = (idxStr !== null) ? msgs[parseInt(idxStr, 10)] : null;
-                        if (m && m._transferState) {
-                            renderProgressOnMsg(el, m);
-                        }
-                        if (m && (m._sendFailed || m._recvFailed)) {
-                            renderFailBadge(el, m);
-                        }
+                // ---- 渲染进度条覆盖层 + 失败角标（只处理确有状态的消息，不再扫描全部 .msg） ----
+                if (_needBadge.length > 0) {
+                    _needBadge.forEach(item => {
+                        const el = chatMessages.querySelector('.msg[data-msgid="' + item.msgId + '"]');
+                        if (!el) return;
+                        if (item.msg._transferState) renderProgressOnMsg(el, item.msg);
+                        if (item.msg._sendFailed || item.msg._recvFailed) renderFailBadge(el, item.msg);
                     });
                 }
 
