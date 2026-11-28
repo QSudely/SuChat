@@ -2809,6 +2809,7 @@
             transform: scale(1.04);
         }
         .sticker-empty {
+            grid-column: 1 / -1; /* 「＋」在第一格，空状态提示独占下一行整行，避免被挤进 66px 单元格 */
             padding: 24px 12px;
             color: #64748b;
             font-size: 12px;
@@ -10798,16 +10799,18 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 const sig = stickers.map(s => s.id + '|' + (s.name || '')).join(',') + '|' + stickers.length;
                 if (sig === _stickerRenderCache && stickerGrid.children.length > 0) return; // 未变化，跳过
                 _stickerRenderCache = sig;
-                let html = '';
+                // 「＋」添加按钮固定第一格：先渲染它，再渲染表情，任何数量/顺序下都在网格首位
+                let html = `<button class="sticker-add" id="stickerAddBtn" title="添加表情（支持 GIF）">＋</button>`;
                 if (stickers.length === 0) {
-                    html = `
+                    html += `
                         <div class="sticker-empty">
                             还没有表情包哦～
-                            <div class="hint">点击下方 ➕ 上传图片或 GIF</div>
+                            <div class="hint">点击上方 ➕ 上传图片或 GIF</div>
                         </div>
                     `;
                 } else {
-                    stickers.forEach(stk => {
+                    // 最新添加的排最前：新表情始终 push 到数组末尾，这里用副本反转渲染，不改动存储顺序
+                    stickers.slice().reverse().forEach(stk => {
                         html += `
                             <div class="sticker-item" data-stk-id="${stk.id}" data-stk-isgif="${stk.isGif ? '1' : '0'}" title="${escapeHtml(stk.name || '')}">
                                 <img src="${stk.data}" alt="表情">
@@ -10816,8 +10819,6 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         `;
                     });
                 }
-                // 添加 ➕ 按钮（始终最后一格）
-                html += `<button class="sticker-add" id="stickerAddBtn" title="添加表情（支持 GIF）">＋</button>`;
                 stickerGrid.innerHTML = html;
 
                 // 绑定：单击=查看（延迟，避免挡住双击） / 双击=发送
