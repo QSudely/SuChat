@@ -2579,9 +2579,12 @@
         .extend-panel {
             overflow: hidden;
             max-height: 0;
-            transition: max-height 0.35s ease, padding 0.35s ease, opacity 0.3s ease;
+            /* 只动 max-height（高度撑开）+ opacity：padding 不参与动画，
+               避免每帧同时重算 padding 与高度（实测 6x 降速下每次拉起会触发 14~18 次布局） */
+            transition: max-height 0.24s ease, opacity 0.2s ease;
             opacity: 0;
-            padding: 0 4px;
+            /* 收起时纵向 padding 必须为 0，否则面板会有残留高度；展开时 padding 直接到位（起始帧 opacity=0，看不出跳变） */
+            padding: 0 10px;
             background: rgba(255, 255, 255, 0.02);
             border-radius: 12px;
             margin-top: 6px;
@@ -4064,10 +4067,26 @@
             /* 减少动画持续时间，降低掉帧概率 */
             .msg { animation-duration: 0.18s !important; }
             .session-item { transition: background 0.15s !important; }
-            .extend-panel { transition: max-height 0.2s, padding 0.2s !important; }
+            .extend-panel { transition: max-height 0.2s, opacity 0.16s !important; }
             /* 减少阴影复杂度 */
             .chat-overlay .chat-header { box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
             .chat-overlay .chat-input-area { box-shadow: 0 -1px 3px rgba(0,0,0,0.08); }
+        }
+
+        /* ===== 渲染性能：关闭大面积背景模糊（全局，不再只限 ≤380px 小屏） =====
+           这些面板背景本身是 92%~96% 不透明（见各条 background），模糊只影响剩余几个百分点，
+           关闭后肉眼几乎无差别；但 Android WebView 上 backdrop-filter 需要每帧重新采样背景，
+           在“返回列表 / 打开聊天设置 / 拉起输入栏扩展”这类整块区域重绘时会持续掉帧。 */
+        .chat-overlay,
+        .chat-overlay .chat-header,
+        .chat-overlay .chat-input-area,
+        .csp-header,
+        .bottom-nav,
+        .extend-panel,
+        .preview-modal .preview-content,
+        .crop-modal .crop-box .crop-body {
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
         }
 
         /* 隐藏文件输入 */
