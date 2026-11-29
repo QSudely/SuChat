@@ -8904,15 +8904,24 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 const s = sessions[sessionId];
                 if (!s || !s.messages || s.messages.length === 0) {
                     chatMessages.innerHTML = '<div class="msg-sys">没有消息</div>';
+                    if (window._chatRenderSig) delete window._chatRenderSig[sessionId];
+                    // 记录当前 DOM 属于哪个会话：签名缓存只对同一个会话有效
+                    chatMessages.dataset.chatSession = sessionId;
                     return;
                 }
 
                 const len = s.messages.length;
                 const defaultStart = Math.max(0, len - CHAT_PAGE_SIZE);
                 // 记录渲染前的滚动状态，用于判断是否“在底部”以及上拉加载时保持视觉位置
-                const prevScrollHeight = chatMessages.scrollHeight;
-                const prevScrollTop = chatMessages.scrollTop;
-                const wasAtBottom = (prevScrollHeight - prevScrollTop - chatMessages.clientHeight) < 80;
+                // 若 DOM 里装的还是上一个会话的内容，滚动高度/位置不属于当前会话，不能拿来判断，
+                // 否则会把上一个会话的“不在底部”状态带进来，导致新会话保留旧窗口起点。
+                const _domSession = chatMessages.dataset.chatSession;
+                const _sameSessionDom = _domSession === sessionId;
+                const prevScrollHeight = _sameSessionDom ? chatMessages.scrollHeight : 0;
+                const prevScrollTop = _sameSessionDom ? chatMessages.scrollTop : 0;
+                const wasAtBottom = !_sameSessionDom
+                    ? true
+                    : (prevScrollHeight - prevScrollTop - chatMessages.clientHeight) < 80;
 
                 // 计算可见窗口起始索引
                 if (forceBottom || window._chatWinStart[sessionId] == null || wasAtBottom) {
@@ -8943,7 +8952,11 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                             '|' + (m._sendFailed ? 1 : 0) + (m._recvFailed ? 1 : 0) + '|' + (m.sender || '') + '|' + (m.peerId || ''));
                     }
                     const sig = sessionId + '#' + startIdx + '#' + sigParts.join('~');
-                    if (window._chatRenderSig[sessionId] === sig && chatMessages.childElementCount > 0) {
+                    // 关键：签名是“每个会话各存一份”，但 DOM 只有一份。
+                    // 必须同时确认当前 DOM 渲染的就是该会话，否则切到 B 再切回 A 时会命中 A 的旧签名而跳过重建，
+                    // 导致标题是 A、内容是 B（曾经的线上问题）。
+                    if (window._chatRenderSig[sessionId] === sig && chatMessages.childElementCount > 0 &&
+                        chatMessages.dataset.chatSession === sessionId) {
                         if (willScrollToBottom) scrollToBottom(chatMessages);
                         return;
                     }
@@ -9155,6 +9168,8 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         `;
                 }
                 chatMessages.innerHTML = html;
+                // 标记当前 DOM 归属的会话，供渲染签名与滚动/分页状态判定使用
+                chatMessages.dataset.chatSession = sessionId;
 
                 // ---- 异步从 IDB 加载缺失的文件数据并 patch DOM ----
                 // 每条异步加载只更新对应 msgId 的 img/video 元素，避免整页重渲染
