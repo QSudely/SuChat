@@ -1,0 +1,750 @@
+/**
+ * SuChat 插件：多语补丁（界面语言切换）
+ *
+ * @id          suchat-en-patch
+ * @name        多语补丁
+ * @version     4.0.0
+ * @author      SuChat Team
+ * @desc        在个人主页选择界面语言：English / 日本語 / 한국어 / Русский / Français / Deutsch / Español / Português / Italiano（默认保持中文）。9 interface languages, Chinese by default.
+ *              覆盖账号管理、聊天背景、消息引用、插件安装器、文件管理等全部界面；
+ *              支持含变量拼接的提示语；翻译 placeholder 与 title 属性；
+ *              自动跳过聊天正文防止误翻用户消息；选回中文即完整恢复。
+ *
+ * @permissions ui_text_filter, storage
+ */
+(function (SuChatPlugin) {
+    'use strict';
+
+    var api = SuChatPlugin || (typeof window !== 'undefined' && window.SuChatPlugin);
+    if (!api) return;
+
+    var CN_RE = /[\u4e00-\u9fff]/;
+    var STORE_KEY = 'ui_lang';
+
+    /* ========================================================
+     *  支持的语言（数组下标与 DICT 值数组一一对应）
+     * ====================================================== */
+        var LANGS = [
+        { code: 'en', label: 'English',  flag: '🇬🇧' },
+        { code: 'ja', label: '日本語',   flag: '🇯🇵' },
+        { code: 'ko', label: '한국어',   flag: '🇰🇷' },
+        { code: 'ru', label: 'Русский', flag: '🇷🇺' },
+        { code: 'fr', label: 'Français',  flag: '🇫🇷' },
+        { code: 'de', label: 'Deutsch',   flag: '🇩🇪' },
+        { code: 'es', label: 'Español',   flag: '🇪🇸' },
+        { code: 'pt', label: 'Português', flag: '🇵🇹' },
+        { code: 'it', label: 'Italiano',  flag: '🇮🇹' }
+    ];
+    var LANG_INDEX = {};
+    LANGS.forEach(function (l, i) { LANG_INDEX[l.code] = i; });
+
+    // 当前语言：'zh' = 中文（不翻译）
+    var _lang = 'zh';
+
+    /* ========================================================
+     *  翻译字典（精确匹配；值为 [en, ja, ko, ru, fr, de, es, pt, it]）
+     * ====================================================== */
+        var DICT = {
+        // ===== 底部导航 =====
+        "会话": ["Chats","チャット","채팅","Чаты","Discussions","Chats","Chats","Conversas","Chat"],
+        "请求": ["Requests","リクエスト","요청","Заявки","Demandes","Anfragen","Solicitudes","Pedidos","Richieste"],
+        "我的": ["Profile","マイページ","프로필","Профиль","Profil","Profil","Perfil","Perfil","Profilo"],
+        "好友请求": ["Friend Requests","友達リクエスト","친구 요청","Заявки в друзья","Demandes d'ami","Freundschaftsanfragen","Solicitudes de amistad","Pedidos de amizade","Richieste di amicizia"],
+        // ===== 状态 =====
+        "在线": ["Online","オンライン","온라인","В сети","En ligne","Online","En línea","Online","Online"],
+        "离线": ["Offline","オフライン","오프라인","Не в сети","Hors ligne","Offline","Desconectado","Offline","Offline"],
+        "搜索": ["Search","検索","검색","Поиск","Rechercher","Suchen","Buscar","Pesquisar","Cerca"],
+        "未连接": ["Disconnected","未接続","연결 안 됨","Нет подключения","Non connecté","Nicht verbunden","Sin conexión","Sem conexão","Non connesso"],
+        "下拉刷新在线状态": ["Pull down to refresh status","引いて状態を更新","아래로 당겨 상태 새로고침","Потяните вниз для обновления","Tirez vers le bas pour actualiser","Ziehen zum Aktualisieren","Desliza para actualizar","Puxe para atualizar","Trascina per aggiornare"],
+        "释放立即刷新": ["Release to refresh","離して即更新","놓으면 새로고침","Отпустите для обновления","Relâchez pour actualiser","Loslassen zum Aktualisieren","Suelta para actualizar","Solte para atualizar","Rilascia per aggiornare"],
+        "正在检测在线…": ["Checking online status…","状態を確認中…","상태 확인 중…","Проверка статуса…","Vérification du statut…","Status wird geprüft…","Comprobando estado…","A verificar estado…","Verifica dello stato…"],
+        "正在连接网络...": ["Connecting to network…","ネットワーク接続中…","네트워크 연결 중…","Подключение к сети…","Connexion au réseau…","Verbindung zum Netzwerk…","Conectando a la red…","A ligar à rede…","Connessione alla rete…"],
+        "网络尚未就绪，请稍后重试": ["Network not ready. Please retry later.","ネットワーク未準備。後で再試行してください","네트워크가 준비되지 않았습니다. 나중에 다시 시도","Сеть не готова. Повторите позже.","Réseau non prêt. Réessayez plus tard.","Netzwerk nicht bereit. Bitte später erneut versuchen.","Red no lista. Inténtalo más tarde.","Rede não pronta. Tente novamente mais tarde.","Rete non pronta. Riprova più tardi."],
+        "网络组件加载失败，请检查网络后重试": ["Network component failed to load. Check network and retry.","ネットワーク部品の読込に失敗。確認して再試行","네트워크 구성 요소 로드 실패. 확인 후 재시도","Ошибка загрузки сетевого компонента. Проверьте сеть и повторите.","Échec du chargement du composant réseau. Vérifiez le réseau et réessayez.","Netzwerkkomponente konnte nicht geladen werden. Netzwerk prüfen und erneut versuchen.","Error al cargar el componente de red. Comprueba la red e inténtalo de nuevo.","Falha ao carregar o componente de rede. Verifique a rede e tente novamente.","Caricamento del componente di rete non riuscito. Controlla la rete e riprova."],
+        "正在加载网络组件...": ["Loading network component…","ネットワーク部品を読込中…","네트워크 구성 요소 로드 중…","Загрузка сетевого компонента…","Chargement du composant réseau…","Netzwerkkomponente wird geladen…","Cargando componente de red…","A carregar componente de rede…","Caricamento del componente di rete…"],
+        "连接超时，对方可能不在线": ["Connection timed out. The contact may be offline.","接続タイムアウト。相手がオフラインの可能性","연결 시간 초과. 상대가 오프라인일 수 있음","Таймаут соединения. Контакт может быть офлайн.","Délai d'attente dépassé. Le contact est peut-être hors ligne.","Verbindungs-Timeout. Der Kontakt ist eventuell offline.","Tiempo de conexión agotado. Puede que el contacto no esté en línea.","Tempo limite da ligação. O contacto pode estar offline.","Connessione scaduta. Il contatto potrebbe essere offline."],
+        // ===== 列表 =====
+        "暂无会话": ["No conversations","会話がありません","대화가 없습니다","Нет диалогов","Aucune discussion","Keine Unterhaltungen","Sin conversaciones","Sem conversas","Nessuna conversazione"],
+        "暂无待处理请求": ["No pending requests","処理待ちリクエストなし","대기 중인 요청 없음","Нет заявок","Aucune demande en attente","Keine offenen Anfragen","Sin solicitudes pendientes","Sem pedidos pendentes","Nessuna richiesta in sospeso"],
+        "暂无内容": ["No content","内容がありません","내용이 없습니다","Нет содержимого","Aucun contenu","Keine Inhalte","Sin contenido","Sem conteúdo","Nessun contenuto"],
+        "没有消息": ["No messages","メッセージなし","메시지 없음","Нет сообщений","Aucun message","Keine Nachrichten","Sin mensajes","Sem mensagens","Nessun messaggio"],
+        "暂无插件": ["No plugins yet","プラグインなし","플러그인 없음","Нет плагинов","Aucun plugin","Keine Plugins","Sin plugins","Sem plugins","Nessun plugin"],
+        "还没有安装插件": ["No plugins installed yet","まだプラグインが未導入です","아직 설치된 플러그인이 없습니다","Плагины ещё не установлены","Aucun plugin installé","Noch keine Plugins installiert","Aún no hay plugins instalados","Nenhum plugin instalado ainda","Nessun plugin installato"],
+        "未找到匹配的好友": ["No matching friends","一致する友達がいません","일치하는 친구가 없습니다","Совпадений нет","Aucun ami correspondant","Keine passenden Freunde gefunden","No se encontraron amigos coincidentes","Nenhum amigo correspondente encontrado","Nessun amico corrispondente trovato"],
+        "未找到匹配的消息": ["No matching messages","一致するメッセージがありません","일치하는 메시지가 없습니다","Совпадений нет","Aucun message correspondant","Keine passenden Nachrichten gefunden","No se encontraron mensajes coincidentes","Nenhuma mensagem correspondente encontrada","Nessun messaggio corrispondente trovato"],
+        "查找": ["Find","検索","찾기","Найти","Rechercher","Suchen","Buscar","Localizar","Trova"],
+        "搜索消息…": ["Search messages…","メッセージを検索…","메시지 검색…","Поиск сообщений…","Rechercher des messages…","Nachrichten suchen…","Buscar mensajes…","Pesquisar mensagens…","Cerca messaggi…"],
+        "查找聊天": ["Search Chat","チャットを検索","채팅 검색","Поиск в чате","Recherche dans le chat","Chat durchsuchen","Buscar en el chat","Pesquisar conversa","Cerca nella chat"],
+        "查找聊天记录": ["Search Chat History","履歴を検索","채팅 기록 검색","Поиск по истории","Rechercher dans l'historique","Verlauf durchsuchen","Buscar en el historial","Pesquisar histórico","Cerca nella cronologia"],
+        "已定位到第一条匹配消息": ["Jumped to first match","最初の一致へ移動しました","첫 일치로 이동했습니다","К первому совпадению","Allé à la première correspondance","Zum ersten Treffer gesprungen","Saltado a la primera coincidencia","Foi para a primeira correspondência","Passato alla prima corrispondenza"],
+        "回到会话列表": ["Back to Chat List","会話一覧へ戻る","대화 목록으로","К списку диалогов","Retour à la liste des discussions","Zurück zur Unterhaltungsliste","Volver a la lista de conversaciones","Voltar à lista de conversas","Torna all'elenco delle conversazioni"],
+        "会话不存在，已回到会话列表": ["Session not found. Returned to chat list.","会話が存在しません。一覧へ戻りました","대화가 없습니다. 목록으로 돌아왔습니다","Диалог не найден. Возврат к списку.","Conversation introuvable. Retour à la liste.","Unterhaltung nicht gefunden. Zurück zur Liste.","La conversación no existe. Has vuelto a la lista.","A conversa não existe. De volta à lista.","Conversazione inesistente. Ritorno all'elenco."],
+        // ===== 好友 =====
+        "同意": ["Accept","承認","수락","Принять","Accepter","Annehmen","Aceptar","Aceitar","Accetta"],
+        "拒绝": ["Reject","拒否","거절","Отклонить","Refuser","Ablehnen","Rechazar","Recusar","Rifiuta"],
+        "发送请求": ["Send Request","リクエスト送信","요청 보내기","Отправить заявку","Envoyer la demande","Anfrage senden","Enviar solicitud","Enviar pedido","Invia richiesta"],
+        "添加好友": ["Add Friend","友達追加","친구 추가","Добавить друга","Ajouter un ami","Freund hinzufügen","Añadir amigo","Adicionar amigo","Aggiungi amico"],
+        "输入对方ID 加好友": ["Enter friend's ID to add","IDを入力して友達追加","ID 입력 후 친구 추가","Введите ID для добавления","Entrez l'ID de l'ami à ajouter","ID des Freundes zum Hinzufügen eingeben","Introduce el ID del amigo a añadir","Introduza o ID do amigo a adicionar","Inserisci l'ID dell'amico da aggiungere"],
+        "请输入对方ID": ["Enter friend's ID","相手のIDを入力","상대방 ID 입력","Введите ID","Entrez l'ID du contact","Bitte ID des Kontakts eingeben","Introduce el ID del contacto","Introduza o ID do contacto","Inserisci l'ID del contatto"],
+        "好友请求已发送": ["Friend request sent","友達リクエストを送信しました","친구 요청을 보냈습니다","Заявка отправлена","Demande d'ami envoyée","Freundschaftsanfrage gesendet","Solicitud de amistad enviada","Pedido de amizade enviado","Richiesta di amicizia inviata"],
+        "已发送请求，等待对方回应": ["Request sent. Waiting for response.","送信済み。相手の応答待ち","전송됨. 응답 대기 중","Отправлено. Ожидание ответа.","Demande envoyée. En attente de réponse.","Anfrage gesendet. Warte auf Antwort.","Solicitud enviada. Esperando respuesta.","Pedido enviado. À espera de resposta.","Richiesta inviata. In attesa di risposta."],
+        "已经是好友了": ["Already friends","既に友達です","이미 친구입니다","Уже друзья","Déjà amis","Bereits Freunde","Ya son amigos","Já são amigos","Siete già amici"],
+        "不能添加自己": ["Can't add yourself","自分自身は追加できません","자기 자신은 추가할 수 없습니다","Нельзя добавить себя","Impossible de s'ajouter soi-même","Du kannst dich nicht selbst hinzufügen","No puedes añadirte a ti mismo","Não podes adicionar-te a ti próprio","Non puoi aggiungere te stesso"],
+        "不能连接自己": ["Can't connect to yourself","自分自身には接続できません","자기 자신에게 연결할 수 없습니다","Нельзя подключиться к себе","Connexion à soi-même impossible","Du kannst dich nicht selbst verbinden","No puedes conectarte a ti mismo","Não te podes ligar a ti próprio","Non puoi connetterti a te stesso"],
+        "输入要搜索的目标好友的ID/昵称/备注": ["Search by friend's ID / nickname / alias","ID・ニックネーム・メモで検索","ID/닉네임/별명으로 검색","Поиск по ID / имени / заметке","ID / pseudo / alias de l'ami à rechercher","ID / Nickname / Notiz des Freundes eingeben","ID / apodo / alias del amigo a buscar","ID / alcunha / nota do amigo a pesquisar","ID / nickname / alias dell'amico da cercare"],
+        // ===== 聊天面板 =====
+        "输入消息…": ["Type a message…","メッセージを入力…","메시지 입력…","Введите сообщение…","Écrivez un message…","Nachricht schreiben…","Escribe un mensaje…","Escreva uma mensagem…","Scrivi un messaggio…"],
+        "发送": ["Send","送信","전송","Отправить","Envoyer","Senden","Enviar","Enviar","Invia"],
+        "按住录音": ["Hold to record","長押しで録音","길게 눌러 녹음","Удерживайте для записи","Maintenir pour enregistrer","Zum Aufnehmen gedrückt halten","Mantén pulsado para grabar","Mantenha premido para gravar","Tiene premuto per registrare"],
+        "松开发送": ["Release to send","離して送信","놓아서 전송","Отпустите для отправки","Relâchez pour envoyer","Loslassen zum Senden","Suelta para enviar","Solte para enviar","Rilascia per inviare"],
+        "松开取消": ["Release to cancel","離して取消","놓아서 취소","Отпустите для отмены","Relâchez pour annuler","Loslassen zum Abbrechen","Suelta para cancelar","Solte para cancelar","Rilascia per annullare"],
+        "上滑取消": ["Slide up to cancel","上スワイプで取消","위로 밀어 취소","Смахните вверх для отмены","Glissez vers le haut pour annuler","Nach oben wischen zum Abbrechen","Desliza hacia arriba para cancelar","Deslize para cima para cancelar","Scorri verso l'alto per annullare"],
+        "录音中... 松手发送": ["Recording… release to send","録音中… 離して送信","녹음 중... 놓으면 전송","Запись… отпустите для отправки","Enregistrement… relâchez pour envoyer","Aufnahme… loslassen zum Senden","Grabando… suelta para enviar","A gravar… solte para enviar","Registrazione… rilascia per inviare"],
+        "录音中…": ["Recording…","録音中…","녹음 중…","Запись…","Enregistrement…","Aufnahme…","Grabando…","A gravar…","Registrazione…"],
+        "录音": ["Recording","録音","녹음","Запись","Enregistrement","Aufnahme","Grabación","Gravação","Registrazione"],
+        "已取消录音": ["Recording cancelled","録音を取り消しました","녹음이 취소되었습니다","Запись отменена","Enregistrement annulé","Aufnahme abgebrochen","Grabación cancelada","Gravação cancelada","Registrazione annullata"],
+        "您的浏览器不支持录音": ["Your browser does not support recording","お使いのブラウザは録音に対応していません","브라우저가 녹음을 지원하지 않습니다","Ваш браузер не поддерживает запись","Votre navigateur ne prend pas en charge l'enregistrement","Ihr Browser unterstützt keine Aufnahmen","Tu navegador no admite la grabación","O seu navegador não suporta gravação","Il tuo browser non supporta la registrazione"],
+        "对方正在输入": ["typing…","入力中…","입력 중…","печатает…","écrit…","schreibt…","escribiendo…","a escrever…","sta scrivendo…"],
+        "对方正在说话": ["speaking…","話しています…","말하는 중…","говорит…","parle…","spricht…","hablando…","a falar…","sta parlando…"],
+        "点击页面全屏": ["Tap for fullscreen","タップで全画面","탭하여 전체 화면","Нажмите для полного экрана","Touchez pour le plein écran","Tippen für Vollbild","Toca para pantalla completa","Toque para ecrã inteiro","Tocca per schermo intero"],
+        "点击切换全屏": ["Tap to toggle fullscreen","タップで全画面切替","탭하여 전체 화면 전환","Нажмите для смены экрана","Touchez pour basculer en plein écran","Tippen zum Umschalten des Vollbilds","Toca para alternar pantalla completa","Toque para alternar ecrã inteiro","Tocca per attivare/disattivare lo schermo intero"],
+        "消息被拦截": ["Message blocked","メッセージがブロックされました","메시지가 차단되었습니다","Сообщение заблокировано","Message bloqué","Nachricht blockiert","Mensaje bloqueado","Mensagem bloqueada","Messaggio bloccato"],
+        "正在发送…": ["Sending…","送信中…","전송 중…","Отправка…","Envoi…","Wird gesendet…","Enviando…","A enviar…","Invio in corso…"],
+        "发送中...": ["Sending…","送信中…","전송 중…","Отправка…","Envoi…","Wird gesendet…","Enviando…","A enviar…","Invio in corso…"],
+        "正在接收…": ["Receiving…","受信中…","수신 중…","Получение…","Réception…","Wird empfangen…","Recibiendo…","A receber…","Ricezione…"],
+        "发送失败": ["Send failed","送信失敗","전송 실패","Ошибка отправки","Échec de l'envoi","Senden fehlgeschlagen","Error al enviar","Falha ao enviar","Invio non riuscito"],
+        "发送失败，请重试": ["Send failed, please retry","送信失敗。再試行してください","전송 실패. 다시 시도하세요","Ошибка отправки. Повторите.","Échec de l'envoi. Réessayez.","Senden fehlgeschlagen. Bitte erneut versuchen.","Error al enviar. Inténtalo de nuevo.","Falha ao enviar. Tente novamente.","Invio non riuscito. Riprova."],
+        "接收失败": ["Receive failed","受信失敗","수신 실패","Ошибка приёма","Échec de la réception","Empfang fehlgeschlagen","Error al recibir","Falha ao receber","Ricezione non riuscita"],
+        "文件已发送": ["File sent","ファイルを送信しました","파일이 전송되었습니다","Файл отправлен","Fichier envoyé","Datei gesendet","Archivo enviado","Ficheiro enviado","File inviato"],
+        "表情已发送": ["Sticker sent","スタンプを送信しました","스티커가 전송되었습니다","Стикер отправлен","Sticker envoyé","Sticker gesendet","Sticker enviado","Sticker enviado","Sticker inviato"],
+        "只能撤回自己的消息": ["You can only recall your own messages","自分のメッセージのみ取り消せます","본인 메시지만 취소할 수 있습니다","Можно отозвать только свои сообщения","Vous ne pouvez retirer que vos propres messages","Du kannst nur eigene Nachrichten zurückrufen","Solo puedes retirar tus propios mensajes","Só podes retirar as tuas próprias mensagens","Puoi ritirare solo i tuoi messaggi"],
+        // ===== 引用 =====
+        "引用": ["Quote","引用","인용","Цитата","Citer","Zitieren","Citar","Citar","Cita"],
+        "取消引用": ["Unquote","引用解除","인용 취소","Убрать цитату","Ne plus citer","Zitat aufheben","Quitar cita","Remover citação","Rimuovi citazione"],
+        "查看原消息": ["View Original","元メッセージを表示","원본 보기","Исходное сообщение","Voir le message d'origine","Original anzeigen","Ver mensaje original","Ver mensagem original","Vedi messaggio originale"],
+        "撤回并修改": ["Recall & Edit","取消して編集","취소 후 수정","Отозвать и изменить","Retirer et modifier","Zurückrufen und bearbeiten","Retirar y editar","Retirar e editar","Ritira e modifica"],
+        "已引用": ["Quoted","引用済み","인용됨","Цитата добавлена","Cité","Zitiert","Citado","Citado","Citato"],
+        "已引用，可发送消息": ["Quoted. Ready to send.","引用済み。送信できます","인용됨. 전송 가능","Цитата добавлена. Можно отправлять.","Cité. Vous pouvez envoyer un message.","Zitiert. Nachricht kann gesendet werden.","Citado. Puedes enviar un mensaje.","Citado. Pode enviar uma mensagem.","Citato. Puoi inviare un messaggio."],
+        // ===== 聊天设置 =====
+        "聊天设置": ["Chat Settings","チャット設定","채팅 설정","Настройки чата","Paramètres du chat","Chat-Einstellungen","Ajustes del chat","Definições da conversa","Impostazioni chat"],
+        "置顶联系人": ["Pin Contact","連絡先を固定","연락처 고정","Закрепить контакт","Épingler le contact","Kontakt anheften","Fijar contacto","Fixar contacto","Fissa contatto"],
+        "取消置顶": ["Unpin","固定解除","고정 해제","Открепить","Désépingler","Anheftung aufheben","Dejar de fijar","Desafixar","Sblocca"],
+        "已置顶联系人": ["Contact pinned","連絡先を固定しました","연락처가 고정되었습니다","Контакт закреплён","Contact épinglé","Kontakt angeheftet","Contacto fijado","Contacto fixado","Contatto fissato"],
+        "已取消置顶": ["Unpinned","固定を解除しました","고정이 해제되었습니다","Откреплено","Contact désépinglé","Anheftung aufgehoben","Contacto desfijado","Contacto desafixado","Contatto sbloccato"],
+        "已置顶": ["Pinned","固定済み","고정됨","Закреплено","Épinglé","Angeheftet","Fijado","Fixado","Fissato"],
+        "给对方备注": ["Set Alias","メモを設定","별명 설정","Задать заметку","Définir un alias","Notiz festlegen","Definir alias","Definir nota","Imposta alias"],
+        "请输入备注名（留空清除备注）": ["Enter alias (leave empty to clear)","メモを入力（空で削除）","별명 입력 (빈 칸이면 삭제)","Введите заметку (пусто = удалить)","Entrez un alias (vide pour effacer)","Notiz eingeben (leer = löschen)","Introduce un alias (vacío para borrar)","Introduza a nota (vazio para limpar)","Inserisci un alias (vuoto per cancellare)"],
+        "已备注": ["Alias set","メモを設定しました","별명이 설정되었습니다","Заметка задана","Alias défini","Notiz festgelegt","Alias definido","Nota definida","Alias impostato"],
+        "已清除备注": ["Alias cleared","メモを削除しました","별명이 삭제되었습니다","Заметка удалена","Alias effacé","Notiz gelöscht","Alias borrado","Nota limpa","Alias cancellato"],
+        "备注已清除": ["Alias cleared","メモを削除しました","별명이 삭제되었습니다","Заметка удалена","Alias effacé","Notiz gelöscht","Alias borrado","Nota limpa","Alias cancellato"],
+        "删除联系人": ["Delete Contact","連絡先を削除","연락처 삭제","Удалить контакт","Supprimer le contact","Kontakt löschen","Eliminar contacto","Eliminar contacto","Elimina contatto"],
+        "删除对方": ["Delete Contact","相手を削除","상대 삭제","Удалить контакт","Supprimer le contact","Kontakt löschen","Eliminar contacto","Eliminar contacto","Elimina contatto"],
+        "已删除对方": ["Contact deleted","相手を削除しました","상대가 삭제되었습니다","Контакт удалён","Contact supprimé","Kontakt gelöscht","Contacto eliminado","Contacto eliminado","Contatto eliminato"],
+        "复制联系人ID": ["Copy Contact ID","連絡先IDをコピー","연락처 ID 복사","Копировать ID","Copier l'ID du contact","Kontakt-ID kopieren","Copiar ID del contacto","Copiar ID do contacto","Copia ID contatto"],
+        "复制ID": ["Copy ID","IDをコピー","ID 복사","Копировать ID","Copier l'ID","ID kopieren","Copiar ID","Copiar ID","Copia ID"],
+        "查看聊天文件": ["View Chat Files","チャットファイルを表示","채팅 파일 보기","Файлы чата","Voir les fichiers du chat","Chat-Dateien ansehen","Ver archivos del chat","Ver ficheiros da conversa","Vedi file della chat"],
+        "聊天文件": ["Chat Files","チャットファイル","채팅 파일","Файлы чата","Fichiers du chat","Chat-Dateien","Archivos del chat","Ficheiros da conversa","File della chat"],
+        "清空聊天": ["Clear Chat","チャットを消去","채팅 지우기","Очистить чат","Vider le chat","Chat leeren","Vaciar chat","Limpar conversa","Svuota chat"],
+        "清空聊天记录": ["Clear Chat History","履歴を消去","채팅 기록 지우기","Очистить историю","Vider l'historique du chat","Chatverlauf leeren","Vaciar el historial del chat","Limpar o histórico da conversa","Svuota la cronologia della chat"],
+        "确定要清空该会话的所有聊天记录吗？此操作不可撤销。": ["Clear all chat history in this conversation? This cannot be undone.","この会話の全履歴を消去しますか？元に戻せません。","이 대화의 모든 기록을 지우시겠습니까? 되돌릴 수 없습니다.","Очистить всю историю диалога? Это нельзя отменить.","Effacer tout l'historique de cette conversation ? Cette action est irréversible.","Gesamten Chatverlauf dieser Unterhaltung löschen? Dies kann nicht rückgängig gemacht werden.","¿Borrar todo el historial de esta conversación? Esta acción no se puede deshacer.","Limpar todo o histórico desta conversa? Esta ação é irreversível.","Cancellare tutta la cronologia di questa conversazione? L'operazione è irreversibile."],
+        "聊天背景设置": ["Chat Background","チャット背景","채팅 배경","Фон чата","Arrière-plan du chat","Chat-Hintergrund","Fondo del chat","Fundo da conversa","Sfondo della chat"],
+        "清除聊天背景": ["Clear Background","背景を削除","배경 지우기","Убрать фон","Effacer l'arrière-plan","Hintergrund löschen","Quitar el fondo","Limpar o fundo","Rimuovi lo sfondo"],
+        "已清除聊天背景": ["Background cleared","背景を削除しました","배경이 지워졌습니다","Фон удалён","Arrière-plan effacé","Hintergrund gelöscht","Fondo quitado","Fundo limpo","Sfondo rimosso"],
+        "聊天背景已设置": ["Background set","背景を設定しました","배경이 설정되었습니다","Фон установлен","Arrière-plan défini","Hintergrund festgelegt","Fondo establecido","Fundo definido","Sfondo impostato"],
+        "当前会话未设置背景": ["No background set for this chat","この会話は背景未設定","이 대화는 배경이 없습니다","Фон не установлен","Pas d'arrière-plan pour cette conversation","Für diese Unterhaltung ist kein Hintergrund festgelegt","Esta conversación no tiene fondo","Esta conversa não tem fundo","Nessuno sfondo per questa conversazione"],
+        "确定要清除当前会话的聊天背景吗？": ["Clear the chat background for this conversation?","この会話の背景を削除しますか？","이 대화의 배경을 지우시겠습니까?","Убрать фон этого диалога?","Effacer l'arrière-plan de cette conversation ?","Hintergrund dieser Unterhaltung löschen?","¿Quitar el fondo de esta conversación?","Limpar o fundo desta conversa?","Rimuovere lo sfondo di questa conversazione?"],
+        "导出聊天记录": ["Export Chat","履歴をエクスポート","채팅 내보내기","Экспорт чата","Exporter le chat","Chat exportieren","Exportar el chat","Exportar a conversa","Esporta la chat"],
+        "导入聊天记录": ["Import Chat","履歴をインポート","채팅 가져오기","Импорт чата","Importer le chat","Chat importieren","Importar el chat","Importar a conversa","Importa la chat"],
+        "已导入": ["Imported","インポートしました","가져오기 완료","Импортировано","Importé","Importiert","Importado","Importado","Importato"],
+        "未找到有效数据": ["No valid data found","有効なデータが見つかりません","유효한 데이터가 없습니다","Нет данных","Aucune donnée valide trouvée","Keine gültigen Daten gefunden","No se encontraron datos válidos","Nenhum dado válido encontrado","Nessun dato valido trovato"],
+        "导入格式错误": ["Invalid format","形式が不正です","형식이 올바르지 않습니다","Неверный формат","Format d'importation invalide","Importformat ungültig","Formato de importación no válido","Formato de importação inválido","Formato di importazione non valido"],
+        "聊天记录已清空": ["Chat history cleared","履歴を消去しました","기록이 지워졌습니다","История очищена","Historique effacé","Chatverlauf gelöscht","Historial borrado","Histórico limpo","Cronologia svuotata"],
+        "退出": ["Exit","終了","종료","Выход","Quitter","Beenden","Salir","Sair","Esci"],
+        // ===== 通用按钮 =====
+        "取消": ["Cancel","キャンセル","취소","Отмена","Annuler","Abbrechen","Cancelar","Cancelar","Annulla"],
+        "确定": ["OK","OK","확인","OK","OK","OK","Aceptar","OK","OK"],
+        "确认": ["Confirm","確認","확인","Подтвердить","Confirmer","Bestätigen","Confirmar","Confirmar","Conferma"],
+        "保存": ["Save","保存","저장","Сохранить","Enregistrer","Speichern","Guardar","Guardar","Salva"],
+        "保存成功": ["Saved","保存しました","저장되었습니다","Сохранено","Enregistré","Gespeichert","Guardado","Guardado","Salvato"],
+        "复制": ["Copy","コピー","복사","Копировать","Copier","Kopieren","Copiar","Copiar","Copia"],
+        "删除": ["Delete","削除","삭제","Удалить","Supprimer","Löschen","Eliminar","Eliminar","Elimina"],
+        "删除确认": ["Delete Confirmation","削除確認","삭제 확인","Подтверждение удаления","Confirmation de suppression","Löschen bestätigen","Confirmar eliminación","Confirmar eliminação","Conferma eliminazione"],
+        "导出": ["Export","エクスポート","내보내기","Экспорт","Exporter","Exportieren","Exportar","Exportar","Esporta"],
+        "撤销": ["Recall","取り消し","취소","Отозвать","Retirer","Zurückrufen","Retirar","Retirar","Ritira"],
+        "撤回": ["Recall","取り消し","취소","Отозвать","Retirer","Zurückrufen","Retirar","Retirar","Ritira"],
+        "全选": ["Select All","全選択","전체 선택","Выбрать все","Tout sélectionner","Alles auswählen","Seleccionar todo","Selecionar tudo","Seleziona tutto"],
+        "新建": ["New","新規","새로 만들기","Создать","Nouveau","Neu","Nuevo","Novo","Nuovo"],
+        "重置": ["Reset","リセット","초기화","Сброс","Réinitialiser","Zurücksetzen","Restablecer","Reiniciar","Reimposta"],
+        "清除": ["Clear","クリア","지우기","Очистить","Effacer","Löschen","Borrar","Limpar","Cancella"],
+        "清空": ["Clear","消去","비우기","Очистить","Vider","Leeren","Vaciar","Esvaziar","Svuota"],
+        "知道了": ["Got it","了解","알겠습니다","Понятно","Compris","Verstanden","Entendido","Entendido","Capito"],
+        "允许": ["Allow","許可","허용","Разрешить","Autoriser","Erlauben","Permitir","Permitir","Consenti"],
+        "移除": ["Remove","削除","제거","Удалить","Retirer","Entfernen","Quitar","Remover","Rimuovi"],
+        "安装": ["Install","インストール","설치","Установить","Installer","Installieren","Instalar","Instalar","Installa"],
+        "卸载": ["Uninstall","アンインストール","제거","Удалить","Désinstaller","Deinstallieren","Desinstalar","Desinstalar","Disinstalla"],
+        "提示": ["Notice","お知らせ","알림","Внимание","Avis","Hinweis","Aviso","Aviso","Avviso"],
+        "返回": ["Back","戻る","뒤로","Назад","Retour","Zurück","Atrás","Voltar","Indietro"],
+        // ===== 个人主页 =====
+        "我的SuChatID": ["My SuChat ID","マイSuChat ID","내 SuChat ID","Мой SuChat ID","Mon ID SuChat","Meine SuChat-ID","Mi ID de SuChat","O meu ID SuChat","Il mio ID SuChat"],
+        "存储占用": ["Storage Usage","ストレージ使用量","저장 공간 사용량","Занято места","Stockage utilisé","Speichernutzung","Uso de almacenamiento","Uso de armazenamento","Uso dello spazio"],
+        "计算中…": ["Calculating…","計算中…","계산 중…","Подсчёт…","Calcul…","Berechnung…","Calculando…","A calcular…","Calcolo…"],
+        "重置账号": ["Reset Account","アカウントをリセット","계정 초기화","Сброс аккаунта","Réinitialiser le compte","Konto zurücksetzen","Restablecer cuenta","Reiniciar conta","Reimposta account"],
+        "重置中…": ["Resetting…","リセット中…","초기화 중…","Сброс…","Réinitialisation…","Wird zurückgesetzt…","Restableciendo…","A reiniciar…","Reimpostazione…"],
+        "关于应用": ["About","このアプリについて","정보","О приложении","À propos","Über die App","Acerca de la aplicación","Sobre a aplicação","Info sull'app"],
+        "昵称": ["Nickname","ニックネーム","닉네임","Ник","Pseudo","Nickname","Apodo","Alcunha","Nickname"],
+        "Su用户": ["Su User","Suユーザー","Su 사용자","Su-пользователь","Utilisateur Su","Su-Benutzer","Usuario Su","Utilizador Su","Utente Su"],
+        "头像已更新": ["Avatar updated","アイコンを更新しました","사진이 변경되었습니다","Аватар обновлён","Avatar mis à jour","Avatar aktualisiert","Avatar actualizado","Avatar atualizado","Avatar aggiornato"],
+        "昵称已更新": ["Nickname updated","ニックネームを更新しました","닉네임이 변경되었습니다","Ник обновлён","Pseudo mis à jour","Nickname aktualisiert","Apodo actualizado","Alcunha atualizada","Nickname aggiornato"],
+        "备注已更新": ["Alias updated","メモを更新しました","별명이 변경되었습니다","Заметка обновлена","Alias mis à jour","Notiz aktualisiert","Alias actualizado","Nota atualizada","Alias aggiornato"],
+        "已随机生成昵称，点保存生效": ["Random nickname generated. Tap Save to apply.","ランダム生成済み。保存で適用されます","무작위 닉네임 생성됨. 저장으로 적용","Ник сгенерирован. Нажмите «Сохранить».","Pseudo aléatoire généré. Touchez Enregistrer pour l'appliquer.","Zufälliger Nickname erstellt. Zum Übernehmen speichern.","Apodo aleatorio generado. Toca Guardar para aplicarlo.","Alcunha aleatória gerada. Toque em Guardar para aplicar.","Nickname casuale generato. Tocca Salva per applicarlo."],
+        "昵称未更改": ["Nickname unchanged","ニックネームは未変更","닉네임 변경 없음","Ник не изменён","Pseudo inchangé","Nickname unverändert","Apodo sin cambios","Alcunha inalterada","Nickname invariato"],
+        "随机生成昵称": ["Random nickname","ランダム生成","무작위 생성","Случайный ник","Pseudo aléatoire","Zufälliger Nickname","Apodo aleatorio","Alcunha aleatória","Nickname casuale"],
+        "我的头像": ["My Avatar","マイアイコン","내 사진","Мой аватар","Mon avatar","Mein Avatar","Mi avatar","O meu avatar","Il mio avatar"],
+        "我的主页背景": ["My Profile Background","マイページ背景","프로필 배경","Фон профиля","Mon arrière-plan de profil","Mein Profilhintergrund","Mi fondo de perfil","O meu fundo de perfil","Sfondo del mio profilo"],
+        "主页背景已更新": ["Profile background updated","背景を更新しました","배경이 변경되었습니다","Фон обновлён","Arrière-plan de profil mis à jour","Profilhintergrund aktualisiert","Fondo de perfil actualizado","Fundo de perfil atualizado","Sfondo del profilo aggiornato"],
+        "已保存到": ["Saved to","保存先:","저장 위치:","Сохранено в","Enregistré dans","Gespeichert unter","Guardado en","Guardado em","Salvato in"],
+        "暂无头像可预览": ["No avatar to preview","プレビューするアイコンがありません","미리볼 사진이 없습니다","Нет аватара","Aucun avatar à prévisualiser","Kein Avatar für die Vorschau","No hay avatar para previsualizar","Sem avatar para pré-visualizar","Nessun avatar da mostrare"],
+        "暂无主页背景可预览": ["No profile background to preview","プレビューする背景がありません","미리볼 배경이 없습니다","Нет фона для предпросмотра","Aucun arrière-plan de profil à prévisualiser","Kein Profilhintergrund für die Vorschau","No hay fondo de perfil para previsualizar","Sem fundo de perfil para pré-visualizar","Nessuno sfondo del profilo da mostrare"],
+        "裁剪头像": ["Crop Avatar","アイコンをトリミング","사진 자르기","Обрезать аватар","Rogner l'avatar","Avatar zuschneiden","Recortar avatar","Recortar avatar","Ritaglia avatar"],
+        "裁剪聊天背景": ["Crop Chat Background","チャット背景をトリミング","채팅 배경 자르기","Обрезать фон чата","Rogner l'arrière-plan du chat","Chat-Hintergrund zuschneiden","Recortar el fondo del chat","Recortar o fundo da conversa","Ritaglia lo sfondo della chat"],
+        "裁剪主页背景": ["Crop Profile Background","ページ背景をトリミング","프로필 배경 자르기","Обрезать фон профиля","Rogner l'arrière-plan du profil","Profilhintergrund zuschneiden","Recortar el fondo de perfil","Recortar o fundo de perfil","Ritaglia lo sfondo del profilo"],
+        "更换背景": ["Change Background","背景を変更","배경 변경","Сменить фон","Changer l'arrière-plan","Hintergrund ändern","Cambiar fondo","Mudar fundo","Cambia sfondo"],
+        "更换头像": ["Change Avatar","アイコンを変更","사진 변경","Сменить аватар","Changer l'avatar","Avatar ändern","Cambiar avatar","Mudar avatar","Cambia avatar"],
+        "点击设置主页背景": ["Tap to set profile background","タップして背景を設定","탭하여 배경 설정","Нажмите, чтобы задать фон","Touchez pour définir l'arrière-plan du profil","Tippen zum Festlegen des Profilhintergrunds","Toca para establecer el fondo de perfil","Toque para definir o fundo de perfil","Tocca per impostare lo sfondo del profilo"],
+        "单击预览 · 双击更换": ["Tap to preview · double-tap to change","タップ表示・ダブルタップ変更","탭 미리보기 · 더블탭 변경","Нажмите — просмотр · дважды — смена","Touchez pour voir · double-touchez pour changer","Tippen — Vorschau · Doppeltipp — Ändern","Toca para ver · doble toque para cambiar","Toque para ver · duplo toque para mudar","Tocca per vedere · doppio tocco per cambiare"],
+        "双击更换": ["Double-tap to change","ダブルタップで変更","더블탭으로 변경","Двойное нажатие — сменить","Double-touchez pour changer","Doppeltippen zum Ändern","Doble toque para cambiar","Duplo toque para mudar","Doppio tocco per cambiare"],
+        // ===== 主题 =====
+        "主题": ["Theme","テーマ","테마","Тема","Thème","Design","Tema","Tema","Tema"],
+        "主题切换": ["Theme","テーマ","테마","Тема","Thème","Design","Tema","Tema","Tema"],
+        "亮色": ["Light","ライト","라이트","Светлая","Clair","Hell","Claro","Claro","Chiaro"],
+        "暗色": ["Dark","ダーク","다크","Тёмная","Sombre","Dunkel","Oscuro","Escuro","Scuro"],
+        "自适应": ["Auto","自動","자동","Авто","Auto","Auto","Auto","Auto","Auto"],
+        "系统": ["System","システム","시스템","Системная","Système","System","Sistema","Sistema","Sistema"],
+        // ===== 个人主页分组标题 =====
+        "储存": ["Storage","ストレージ","저장 공간","Хранилище","Stockage","Speicher","Almacenamiento","Armazenamento","Archiviazione"],
+        "关于账号": ["About Account","アカウント情報","계정 정보","Об аккаунте","Compte","Konto","Cuenta","Conta","Account"],
+        "聊天记录": ["Chat History","チャット履歴","채팅 기록","История чата","Historique","Verlauf","Historial","Histórico","Cronologia"],
+        "联系人": ["Contact","連絡先","연락처","Контакты","Contact","Kontakt","Contacto","Contacto","Contatto"],
+        "文件": ["Files","ファイル","파일","Файлы","Fichiers","Dateien","Archivos","Ficheiros","File"],
+        // ===== 账号管理 =====
+        "账号管理": ["Account Manager","アカウント管理","계정 관리","Управление аккаунтами","Gestion des comptes","Kontoverwaltung","Gestión de cuentas","Gestão de contas","Gestione account"],
+        "当前账号": ["Current Account","現在のアカウント","현재 계정","Текущий аккаунт","Compte actuel","Aktuelles Konto","Cuenta actual","Conta atual","Account attuale"],
+        "新建账号": ["New Account","新規アカウント","새 계정","Новый аккаунт","Nouveau compte","Neues Konto","Nueva cuenta","Nova conta","Nuovo account"],
+        "删除账号": ["Delete Account","アカウントを削除","계정 삭제","Удалить аккаунт","Supprimer le compte","Konto löschen","Eliminar cuenta","Eliminar conta","Elimina account"],
+        "导出账号": ["Export Account","アカウントをエクスポート","계정 내보내기","Экспорт аккаунта","Exporter le compte","Konto exportieren","Exportar cuenta","Exportar conta","Esporta account"],
+        "导入账号": ["Import Account","アカウントをインポート","계정 가져오기","Импорт аккаунта","Importer le compte","Konto importieren","Importar cuenta","Importar conta","Importa account"],
+        "账号已达到上限": ["Account limit reached","アカウント数が上限に達しました","계정 수가 한도에 도달했습니다","Достигнут лимит аккаунтов","Limite de comptes atteinte","Kontolimit erreicht","Límite de cuentas alcanzado","Limite de contas atingido","Limite di account raggiunto"],
+        "至少保留一个账号": ["At least one account is required","最低1つのアカウントが必要です","최소 1개의 계정이 필요합니다","Нужен хотя бы один аккаунт","Au moins un compte est requis","Mindestens ein Konto erforderlich","Se requiere al menos una cuenta","É necessário pelo menos uma conta","È richiesto almeno un account"],
+        "至少需要保留一个账号。": ["At least one account must be kept.","最低1つのアカウントは維持してください。","최소 1개의 계정을 유지해야 합니다.","Необходимо сохранить хотя бы один аккаунт.","Au moins un compte doit être conservé.","Mindestens ein Konto muss erhalten bleiben.","Debe conservarse al menos una cuenta.","Deve manter-se pelo menos uma conta.","Deve essere mantenuto almeno un account."],
+        "无法删除": ["Cannot delete","削除できません","삭제할 수 없습니다","Нельзя удалить","Suppression impossible","Löschen nicht möglich","No se puede eliminar","Não é possível eliminar","Impossibile eliminare"],
+        "正在打包账号数据…": ["Packing account data…","アカウントデータをパッキング中…","계정 데이터 패키징 중…","Упаковка данных аккаунта…","Préparation des données du compte…","Kontodaten werden gepackt…","Empaquetando los datos de la cuenta…","A empacotar dados da conta…","Preparazione dei dati dell'account…"],
+        "账号已重置，正在重新连接…": ["Account reset. Reconnecting…","リセット済み。再接続中…","초기화됨. 재연결 중…","Аккаунт сброшен. Переподключение…","Compte réinitialisé. Reconnexion…","Konto zurückgesetzt. Neuverbindung…","Cuenta restablecida. Reconectando…","Conta reiniciada. A religar…","Account reimpostato. Riconnessione…"],
+        "账号导入成功": ["Account imported successfully","アカウントをインポートしました","계정 가져오기 성공","Аккаунт импортирован","Compte importé avec succès","Konto erfolgreich importiert","Cuenta importada correctamente","Conta importada com sucesso","Account importato correttamente"],
+        "新账号已创建": ["New account created","新アカウントを作成しました","새 계정이 생성되었습니다","Новый аккаунт создан","Nouveau compte créé","Neues Konto erstellt","Nueva cuenta creada","Nova conta criada","Nuovo account creato"],
+        "账号已导出（Download/SuChat）": ["Account exported (Download/SuChat)","エクスポート済み（Download/SuChat）","내보내기 완료 (Download/SuChat)","Аккаунт экспортирован (Download/SuChat)","Compte exporté (Download/SuChat)","Konto exportiert (Download/SuChat)","Cuenta exportada (Download/SuChat)","Conta exportada (Download/SuChat)","Account esportato (Download/SuChat)"],
+        "不是有效的 SuChat 导出文件": ["Not a valid SuChat export file","有効なSuChatファイルではありません","유효한 SuChat 파일이 아닙니다","Недействительный файл экспорта SuChat","Fichier d'export SuChat invalide","Keine gültige SuChat-Exportdatei","No es un archivo de exportación SuChat válido","Não é um ficheiro de exportação SuChat válido","Non è un file di esportazione SuChat valido"],
+        "文件不是合法的 SuChat 账号备份": ["Not a valid SuChat account backup","正しいSuChatバックアップではありません","올바른 SuChat 백업이 아닙니다","Недействительная резервная копия SuChat","Fichier de sauvegarde de compte SuChat invalide","Keine gültige SuChat-Kontosicherung","No es una copia de seguridad de cuenta SuChat válida","Não é uma cópia de segurança de conta SuChat válida","Non è un backup di account SuChat valido"],
+        "导入文件中没有消息": ["No messages in import file","ファイルにメッセージがありません","파일에 메시지가 없습니다","В файле нет сообщений","Aucun message dans le fichier d'importation","Keine Nachrichten in der Importdatei","No hay mensajes en el archivo de importación","Sem mensagens no ficheiro de importação","Nessun messaggio nel file di importazione"],
+        "读取备份文件中…": ["Reading backup file…","バックアップを読込中…","백업 파일을 읽는 중…","Чтение резервной копии…","Lecture du fichier de sauvegarde…","Sicherungsdatei wird gelesen…","Leyendo la copia de seguridad…","A ler a cópia de segurança…","Lettura del file di backup…"],
+        "导入组件未就绪": ["Import component not ready","インポート部品が未準備","가져오기 구성 요소 미준비","Компонент импорта не готов","Composant d'importation non prêt","Importkomponente nicht bereit","Componente de importación no listo","Componente de importação não pronto","Componente di importazione non pronto"],
+        "数据格式无效": ["Invalid data format","データ形式が無効です","데이터 형식이 잘못되었습니다","Неверный формат данных","Format de données invalide","Datenformat ungültig","Formato de datos no válido","Formato de dados inválido","Formato di dati non valido"],
+        "读取文件失败": ["Failed to read file","ファイルの読込に失敗しました","파일 읽기 실패","Ошибка чтения файла","Échec de la lecture du fichier","Datei konnte nicht gelesen werden","Error al leer el archivo","Falha ao ler o ficheiro","Lettura del file non riuscita"],
+        // ===== 文件管理 =====
+        "文件管理": ["File Manager","ファイル管理","파일 관리","Файловый менеджер","Gestion des fichiers","Dateiverwaltung","Gestión de archivos","Gestão de ficheiros","Gestione file"],
+        "管理文件": ["Manage Files","ファイルを管理","파일 관리","Управление файлами","Gérer les fichiers","Dateien verwalten","Gestionar archivos","Gerir ficheiros","Gestisci file"],
+        "图片": ["Images","画像","이미지","Изображения","Images","Bilder","Imágenes","Imagens","Immagini"],
+        "视频": ["Videos","動画","동영상","Видео","Vidéos","Videos","Vídeos","Vídeos","Video"],
+        "表情包": ["Stickers","スタンプ","스티커","Стикеры","Packs de stickers","Sticker-Packs","Packs de stickers","Pacotes de stickers","Pacchetti di sticker"],
+        "表情": ["Sticker","スタンプ","스티커","Стикер","Sticker","Sticker","Sticker","Sticker","Sticker"],
+        "语音": ["Voice","音声","음성","Голос","Voix","Sprache","Voz","Voz","Voce"],
+        "文本文档": ["Documents","ドキュメント","문서","Документы","Documents","Dokumente","Documentos","Documentos","Documenti"],
+        "应用": ["Apps","アプリ","앱","Приложения","Applications","Apps","Aplicaciones","Aplicações","App"],
+        "其他文件": ["Other Files","その他のファイル","기타 파일","Другие файлы","Autres fichiers","Sonstige Dateien","Otros archivos","Outros ficheiros","Altri file"],
+        "HTML文件": ["HTML","HTML","HTML","HTML","HTML","HTML","HTML","HTML","HTML"],
+        "JSON文件": ["JSON","JSON","JSON","JSON","JSON","JSON","JSON","JSON","JSON"],
+        "JS文件": ["JS","JS","JS","JS","JS","JS","JS","JS","JS"],
+        "Py文件": ["Python","Python","Python","Python","Python","Python","Python","Python","Python"],
+        "选择文件": ["Choose File","ファイルを選択","파일 선택","Выбрать файл","Choisir un fichier","Datei wählen","Elegir archivo","Escolher ficheiro","Scegli file"],
+        "本地文件": ["Local File","ローカルファイル","로컬 파일","Локальный файл","Fichier local","Lokale Datei","Archivo local","Ficheiro local","File locale"],
+        "删除选中": ["Delete Selected","選択項目を削除","선택 항목 삭제","Удалить выбранные","Supprimer la sélection","Auswahl löschen","Eliminar selección","Eliminar seleção","Elimina selezione"],
+        "批量导入": ["Batch Import","一括インポート","일괄 가져오기","Пакетный импорт","Importation groupée","Stapelimport","Importación por lotes","Importação em lote","Importazione in blocco"],
+        "我发送": ["Sent by you","自分の送信","내가 보냄","Отправлено вами","Envoyés par vous","Von dir gesendet","Enviados por ti","Enviados por si","Inviati da te"],
+        "对方发送": ["Sent by them","相手の送信","상대가 보냄","Отправлено контактом","Envoyés par le contact","Vom Kontakt gesendet","Enviados por el contacto","Enviados pelo contacto","Inviati dal contatto"],
+        "未授予存储权限": ["Storage permission not granted","ストレージ権限が未付与です","저장 권한이 없습니다","Нет разрешения на хранилище","Autorisation de stockage non accordée","Speicherberechtigung nicht erteilt","Permiso de almacenamiento no concedido","Permissão de armazenamento não concedida","Autorizzazione di archiviazione non concessa"],
+        "无可用下载方式": ["No download method available","利用可能な保存手段がありません","다운로드 방법이 없습니다","Нет способа сохранения","Aucun moyen de téléchargement disponible","Keine Download-Methode verfügbar","No hay método de descarga disponible","Sem método de download disponível","Nessun metodo di download disponibile"],
+        "图片解码失败": ["Image decode failed","画像のデコードに失敗","이미지 디코딩 실패","Ошибка декодирования","Échec du décodage de l'image","Bild-Dekodierung fehlgeschlagen","Error al decodificar la imagen","Falha ao descodificar a imagem","Decodifica dell'immagine non riuscita"],
+        "图片缓存丢失": ["Image cache missing","画像キャッシュが紛失","이미지 캐시 손실","Кэш изображения отсутствует","Cache d'image manquant","Bild-Cache fehlt","Falta la caché de la imagen","Cache da imagem em falta","Cache dell'immagine mancante"],
+        "视频缓存丢失": ["Video cache missing","動画キャッシュが紛失","동영상 캐시 손실","Кэш видео отсутствует","Cache vidéo manquant","Video-Cache fehlt","Falta la caché del vídeo","Cache do vídeo em falta","Cache del video mancante"],
+        "表情缓存丢失": ["Sticker cache missing","スタンプキャッシュが紛失","스티커 캐시 손실","Кэш стикера отсутствует","Cache de sticker manquant","Sticker-Cache fehlt","Falta la caché del sticker","Cache do sticker em falta","Cache dello sticker mancante"],
+        "图片过大，请选择 8MB 以内的图片": ["Image too large. Please choose one under 8MB.","画像が大きすぎます。8MB以内を選択","이미지가 너무 큽니다. 8MB 이하로 선택","Слишком большое. Выберите до 8 МБ.","Image trop grande. Choisissez-en une de moins de 8 Mo.","Bild zu groß. Bitte eines unter 8 MB wählen.","Imagen demasiado grande. Elige una de menos de 8 MB.","Imagem demasiado grande. Escolha uma até 8 MB.","Immagine troppo grande. Scegline una sotto gli 8 MB."],
+        "请选择图片文件": ["Please choose an image file","画像ファイルを選択してください","이미지 파일을 선택하세요","Выберите файл изображения","Veuillez choisir un fichier image","Bitte eine Bilddatei wählen","Elige un archivo de imagen","Escolha um ficheiro de imagem","Scegli un file immagine"],
+        "GIF 过大（最大 6MB）": ["GIF too large (max 6MB)","GIFが大きすぎます（最大6MB）","GIF가 너무 큽니다 (최대 6MB)","GIF слишком большой (макс. 6 МБ)","GIF trop grand (max 6 Mo)","GIF zu groß (max. 6 MB)","GIF demasiado grande (máx. 6 MB)","GIF demasiado grande (máx. 6 MB)","GIF troppo grande (max 6 MB)"],
+        "（文件过大，浏览器离线缓存容不下）": ["(File too large for browser offline storage)","（ファイルが大きすぎ、オフライン容量を超過）","(파일이 너무 커서 오프라인 캐시 초과)","(Файл слишком велик для офлайн-хранилища)","(Fichier trop grand pour le cache hors ligne du navigateur)","(Datei zu groß für den Offline-Cache des Browsers)","(Archivo demasiado grande para la caché sin conexión del navegador)","(Ficheiro demasiado grande para a cache offline do navegador)","(File troppo grande per la cache offline del browser)"],
+        "文件损坏或已被清理": ["File damaged or cleaned up","ファイルが破損または削除済み","파일이 손상되었거나 정리됨","Файл повреждён или удалён","Fichier endommagé ou déjà supprimé","Datei beschädigt oder bereits gelöscht","Archivo dañado o ya eliminado","Ficheiro danificado ou já limpo","File danneggiato o già rimosso"],
+        "文件数据缺失": ["File data missing","ファイルデータが欠損","파일 데이터 없음","Данные файла отсутствуют","Données du fichier manquantes","Dateidaten fehlen","Faltan datos del archivo","Faltam dados do ficheiro","Dati del file mancanti"],
+        "文件数据不存在": ["File data does not exist","ファイルデータが存在しません","파일 데이터가 없습니다","Данные файла не существуют","Les données du fichier n'existent pas","Dateidaten existieren nicht","Los datos del archivo no existen","Os dados do ficheiro não existem","I dati del file non esistono"],
+        "原始数据不存在": ["Original data does not exist","元データが存在しません","원본 데이터가 없습니다","Исходные данные отсутствуют","Les données d'origine n'existent pas","Originaldaten existieren nicht","Los datos originales no existen","Os dados originais não existem","I dati originali non esistono"],
+        "语音数据不存在": ["Voice data does not exist","音声データが存在しません","음성 데이터가 없습니다","Голосовые данные отсутствуют","Les données vocales n'existent pas","Sprachdaten existieren nicht","Los datos de voz no existen","Os dados de voz não existem","I dati vocali non esistono"],
+        "语音消息.webm": ["Voice message.webm","音声メッセージ.webm","음성 메시지.webm","Голосовое сообщение.webm","Message vocal.webm","Sprachnachricht.webm","Mensaje de voz.webm","Mensagem de voz.webm","Messaggio vocale.webm"],
+        "该消息已不存在": ["This message no longer exists","このメッセージは既に存在しません","이 메시지는 더 이상 존재하지 않습니다","Сообщение больше не существует","Ce message n'existe plus","Diese Nachricht existiert nicht mehr","Este mensaje ya no existe","Esta mensagem já não existe","Questo messaggio non esiste più"],
+        "双方在线时可重新发送": ["Both parties must be online to resend","双方オンライン時のみ再送可能","双方 온라인 시 재전송 가능","Повторная отправка — когда оба онлайн","Renvoi possible lorsque les deux sont en ligne","Erneutes Senden nur wenn beide online sind","Reenvío solo con ambos en línea","Reenvio apenas com ambos online","Reinvio possibile solo con entrambi online"],
+        "请双方在线时重新发送": ["Please resend when both are online","双方オンライン時に再送してください","双方 온라인 시 재전송하세요","Повторите отправку, когда оба онлайн","Veuillez renvoyer lorsque les deux sont en ligne","Bitte erneut senden, wenn beide online sind","Reenvía cuando ambos estén en línea","Reenvie quando ambos estiverem online","Reinvia quando entrambi sono online"],
+        "下载": ["Download","ダウンロード","다운로드","Скачать","Télécharger","Herunterladen","Descargar","Descarregar","Scarica"],
+        // ===== 表情包 =====
+        "添加该表情包": ["Add to Stickers","スタンプに追加","스티커에 추가","В стикеры","Ajouter aux stickers","Zu Stickers hinzufügen","Añadir a stickers","Adicionar aos stickers","Aggiungi agli sticker"],
+        "添加表情（支持 GIF）": ["Add Sticker (GIF supported)","スタンプ追加（GIF対応）","스티커 추가 (GIF 지원)","Добавить стикер (GIF)","Ajouter un sticker (GIF pris en charge)","Sticker hinzufügen (GIF unterstützt)","Añadir sticker (admite GIF)","Adicionar sticker (suporta GIF)","Aggiungi sticker (GIF supportato)"],
+        "删除表情": ["Delete Sticker","スタンプを削除","스티커 삭제","Удалить стикер","Supprimer le sticker","Sticker löschen","Eliminar sticker","Eliminar sticker","Elimina sticker"],
+        "移除表情包": ["Remove Sticker Pack","スタンプパックを削除","스티커 팩 제거","Удалить набор стикеров","Supprimer le pack de stickers","Sticker-Pack entfernen","Quitar el pack de stickers","Remover o pacote de stickers","Rimuovi il pacchetto di sticker"],
+        "删除这个表情吗？": ["Delete this sticker?","このスタンプを削除しますか？","이 스티커를 삭제할까요?","Удалить этот стикер?","Supprimer ce sticker ?","Diesen Sticker löschen?","¿Eliminar este sticker?","Eliminar este sticker?","Eliminare questo sticker?"],
+        "确定要移除这个表情包吗？": ["Remove this sticker pack?","このスタンプパックを削除しますか？","이 스티커 팩을 제거할까요?","Удалить этот набор стикеров?","Supprimer ce pack de stickers ?","Dieses Sticker-Pack entfernen?","¿Quitar este pack de stickers?","Remover este pacote de stickers?","Rimuovere questo pacchetto di sticker?"],
+        "点击下方 ➕ 上传图片或 GIF": ["Click ➕ below to upload an image or GIF","下の➕から画像・GIFをアップロード","아래 ➕로 이미지나 GIF 업로드","Нажмите ➕ ниже для загрузки","Touchez le ➕ ci-dessous pour envoyer une image ou un GIF","Tippe unten auf ➕, um ein Bild oder GIF hochzuladen","Toca el ➕ de abajo para subir una imagen o GIF","Toque no ➕ abaixo para enviar uma imagem ou GIF","Tocca il ➕ sotto per caricare un'immagine o una GIF"],
+        "数据不足，无法添加": ["Insufficient data to add","データ不足で追加できません","데이터 부족으로 추가 불가","Недостаточно данных","Données insuffisantes, impossible d'ajouter","Unzureichende Daten, Hinzufügen nicht möglich","Datos insuficientes, no se puede añadir","Dados insuficientes, não é possível adicionar","Dati insufficienti, impossibile aggiungere"],
+        "该表情已在表情包库中": ["This sticker is already in your collection","既に所持しています","이미 보유 중인 스티커입니다","Стикер уже есть в коллекции","Ce sticker est déjà dans votre collection","Dieser Sticker ist bereits in Ihrer Sammlung","Este sticker ya está en tu colección","Este sticker já está na sua coleção","Questo sticker è già nella tua collezione"],
+        "已添加到表情包": ["Added to stickers","スタンプに追加しました","스티커에 추가되었습니다","Добавлено в стикеры","Ajouté aux stickers","Zu Stickers hinzugefügt","Añadido a stickers","Adicionado aos stickers","Aggiunto agli sticker"],
+        "已移除": ["Removed","削除しました","제거되었습니다","Удалено","Retiré","Entfernt","Quitado","Removido","Rimosso"],
+        "已删除": ["Deleted","削除しました","삭제되었습니다","Удалено","Supprimé","Gelöscht","Eliminado","Eliminado","Eliminato"],
+        "找不到该表情": ["Sticker not found","スタンプが見つかりません","스티커를 찾을 수 없습니다","Стикер не найден","Sticker introuvable","Sticker nicht gefunden","Sticker no encontrado","Sticker não encontrado","Sticker non trovato"],
+        "已取消": ["Cancelled","取り消しました","취소되었습니다","Отменено","Annulé","Abgebrochen","Cancelado","Cancelado","Annullato"],
+        "已开启": ["On","オン","켜짐","Вкл","Activé","Aktiviert","Activado","Ativado","Attivato"],
+        "已关闭": ["Off","オフ","꺼짐","Выкл","Désactivé","Deaktiviert","Desactivado","Desativado","Disattivato"],
+        "已导出": ["Exported","エクスポート済み","내보내기 완료","Экспортировано","Exporté","Exportiert","Exportado","Exportado","Esportato"],
+        "已复制": ["Copied","コピーしました","복사되었습니다","Скопировано","Copié","Kopiert","Copiado","Copiado","Copiato"],
+        "已复制ID": ["ID copied","IDをコピーしました","ID 복사됨","ID скопирован","ID copié","ID kopiert","ID copiado","ID copiado","ID copiato"],
+        // ===== 插件系统 =====
+        "插件管理": ["Plugins","プラグイン管理","플러그인 관리","Плагины","Plugins","Plugins","Plugins","Plugins","Plugin"],
+        "添加插件": ["Add Plugin","プラグインを追加","플러그인 추가","Добавить плагин","Ajouter un plugin","Plugin hinzufügen","Añadir plugin","Adicionar plugin","Aggiungi plugin"],
+        "添加插件（.jsc）": ["Add Plugin (.jsc)","プラグイン追加（.jsc）","플러그인 추가 (.jsc)","Добавить плагин (.jsc)","Ajouter un plugin (.jsc)","Plugin hinzufügen (.jsc)","Añadir plugin (.jsc)","Adicionar plugin (.jsc)","Aggiungi plugin (.jsc)"],
+        "插件 URL": ["Plugin URL","プラグインURL","플러그인 URL","URL плагина","URL du plugin","Plugin-URL","URL del plugin","URL do plugin","URL del plugin"],
+        "粘贴源码": ["Paste Source","ソースを貼り付け","소스 붙여넣기","Вставить код","Coller le code source","Quellcode einfügen","Pegar código fuente","Colar código-fonte","Incolla il codice sorgente"],
+        "拉取并安装": ["Fetch & Install","取得してインストール","가져와 설치","Загрузить и установить","Récupérer et installer","Abrufen und installieren","Obtener e instalar","Obter e instalar","Scarica e installa"],
+        "插件代码不存在": ["Plugin code not found","プラグインコードが見つかりません","플러그인 코드가 없습니다","Код плагина не найден","Le code du plugin n'existe pas","Plugin-Code existiert nicht","El código del plugin no existe","O código do plugin não existe","Il codice del plugin non esiste"],
+        "插件内容为空": ["Plugin content is empty","プラグイン内容が空です","플러그인 내용이 비어 있습니다","Содержимое плагина пусто","Le contenu du plugin est vide","Der Plugin-Inhalt ist leer","El contenido del plugin está vacío","O conteúdo do plugin está vazio","Il contenuto del plugin è vuoto"],
+        "插件已卸载": ["Plugin uninstalled","アンインストールしました","제거되었습니다","Плагин удалён","Plugin désinstallé","Plugin deinstalliert","Plugin desinstalado","Plugin desinstalado","Plugin disinstallato"],
+        "已卸载": ["Uninstalled","アンインストール済み","제거됨","Удалено","Désinstallé","Deinstalliert","Desinstalado","Desinstalado","Disinstallato"],
+        "加载失败": ["Load failed","読込失敗","로드 실패","Ошибка загрузки","Échec du chargement","Laden fehlgeschlagen","Error al cargar","Falha ao carregar","Caricamento non riuscito"],
+        "加载失败（详情请看 F12 → Console）": ["Load failed (see F12 → Console for details)","読込失敗（F12→Console参照）","로드 실패 (F12 → Console 참조)","Ошибка загрузки (см. F12 → Console)","Échec du chargement (voir F12 → Console)","Laden fehlgeschlagen (siehe F12 → Konsole)","Error al cargar (ver F12 → Consola)","Falha ao carregar (ver F12 → Consola)","Caricamento non riuscito (vedi F12 → Console)"],
+        "导出失败": ["Export failed","エクスポート失敗","내보내기 실패","Ошибка экспорта","Échec de l'exportation","Export fehlgeschlagen","Error al exportar","Falha ao exportar","Esportazione non riuscita"],
+        "卸载失败": ["Uninstall failed","アンインストール失敗","제거 실패","Ошибка удаления","Échec de la désinstallation","Deinstallation fehlgeschlagen","Error al desinstalar","Falha ao desinstalar","Disinstallazione non riuscita"],
+        "拖入 .jsc 文件，或点击下方按钮选择": ["Drag a .jsc file here, or click a button below",".jscをドラッグ、または下のボタンで選択",".jsc 파일을 끌어놓거나 아래 버튼 클릭","Перетащите .jsc или нажмите кнопку ниже","Glissez un fichier .jsc ici ou cliquez sur un bouton ci-dessous",".jsc-Datei hierher ziehen oder unten auf einen Button klicken","Arrastra un archivo .jsc aquí o pulsa un botón de abajo","Arraste um ficheiro .jsc aqui ou toque num botão abaixo","Trascina qui un file .jsc o tocca un pulsante qui sotto"],
+        "支持 JSDoc 头（/** @id xxx */）或行注释（// @name xxx）；未检测到 @id/@name 时会自动生成 ID。": ["Supports JSDoc header (/** @id xxx */) or line comment (// @name xxx); ID is auto-generated if missing.","JSDocヘッダー（/** @id xxx */）または行コメント（// @name xxx）に対応。未検出時はIDを自動生成。","JSDoc 헤더 (/** @id xxx */) 또는 행 주석 (// @name xxx) 지원. 미감지 시 ID 자동 생성.","Поддержка JSDoc-заголовка (/** @id xxx */) или комментария (// @name xxx); ID создаётся автоматически.","Prend en charge l'en-tête JSDoc (/** @id xxx */) ou un commentaire de ligne (// @name xxx) ; un ID est généré automatiquement si absent.","Unterstützt JSDoc-Kopf (/** @id xxx */) oder Zeilenkommentar (// @name xxx); bei fehlendem @id/@name wird automatisch eine ID erzeugt.","Admite cabecera JSDoc (/** @id xxx */) o comentario de línea (// @name xxx); si falta @id/@name se genera un ID automáticamente.","Suporta cabeçalho JSDoc (/** @id xxx */) ou comentário de linha (// @name xxx); se @id/@name estiver ausente, um ID é gerado automaticamente.","Supporta intestazione JSDoc (/** @id xxx */) o commento di riga (// @name xxx); se @id/@name non è rilevato, un ID viene generato automaticamente."],
+        "支持多选批量导入，逐个校验并汇总结果。": ["Multi-select import supported; each file is validated and results summarized.","複数選択の一括インポートに対応。個別に検証し結果を集計。","다중 선택 일괄 가져오기 지원. 개별 검증 후 결과 집계.","Массовый импорт с проверкой каждого файла.","Importation multi-sélection prise en charge ; chaque fichier est validé et les résultats sont résumés.","Mehrfachauswahl-Import möglich; jede Datei wird geprüft und die Ergebnisse zusammengefasst.","Se admite la importación multiselección; cada archivo se valida y los resultados se resumen.","Importação de multisseleção suportada; cada ficheiro é validado e os resultados são resumidos.","Importazione con multiselezione supportata; ogni file viene validato e i risultati riepilogati."],
+        "需要目标服务器允许跨域（CORS）；内容会按 .jsc 源码校验，网页/错误页会被拒绝。": ["The target server must allow CORS; content is validated as .jsc source. Web pages are rejected.","対象サーバーはCORS許可が必要。.jscソースとして検証し、Webページは拒否されます。","대상 서버는 CORS 허용이 필요. .jsc 소스로 검증하며 웹페이지는 거부됨.","Сервер должен разрешать CORS; проверка как .jsc, веб-страницы отклоняются.","Le serveur cible doit autoriser CORS ; le contenu est validé comme source .jsc, les pages web/erreurs sont refusées.","Der Zielserver muss CORS erlauben; der Inhalt wird als .jsc-Quellcode geprüft, Web-/Fehlerseiten werden abgelehnt.","El servidor de destino debe permitir CORS; el contenido se valida como código .jsc; las páginas web/de error se rechazan.","O servidor de destino deve permitir CORS; o conteúdo é validado como código-fonte .jsc; páginas web/de erro são rejeitadas.","Il server di destinazione deve consentire CORS; il contenuto viene validato come sorgente .jsc; le pagine web/di errore vengono rifiutate."],
+        "网络错误或跨域被拒绝（目标服务器需允许 CORS）": ["Network error or CORS blocked (target server must allow CORS).","ネットワークエラーまたはCORS拒否（CORS許可が必要）","네트워크 오류 또는 CORS 거부 (CORS 허용 필요)","Ошибка сети или CORS (сервер должен разрешать CORS).","Erreur réseau ou CORS refusé (le serveur cible doit autoriser CORS)","Netzwerkfehler oder CORS abgelehnt (Zielserver muss CORS erlauben)","Error de red o CORS rechazado (el servidor de destino debe permitir CORS)","Erro de rede ou CORS recusado (o servidor de destino deve permitir CORS)","Errore di rete o CORS rifiutato (il server di destinazione deve consentire CORS)"],
+        "请先输入插件文件地址": ["Enter a plugin file URL first","先にURLを入力してください","먼저 URL을 입력하세요","Сначала введите URL","Entrez d'abord l'URL du fichier du plugin","Bitte zuerst die Plugin-Datei-URL eingeben","Introduce primero la URL del archivo del plugin","Introduza primeiro o URL do ficheiro do plugin","Inserisci prima l'URL del file del plugin"],
+        "没有可安装的文件": ["No installable files","インストール可能なファイルがありません","설치 가능한 파일이 없습니다","Нет файлов для установки","Aucun fichier installable","Keine installierbaren Dateien","No hay archivos instalables","Não há ficheiros instaláveis","Nessun file installabile"],
+        "仅支持 http/https 地址": ["Only http/https URLs are supported","http/httpsのみ対応","http/https만 지원","Только http/https","Seules les adresses http/https sont prises en charge","Nur http/https-Adressen werden unterstützt","Solo se admiten direcciones http/https","Apenas endereços http/https são suportados","Sono supportati solo indirizzi http/https"],
+        "地址格式不正确，请填写完整的 http(s) 链接": ["Invalid URL. Please enter a full http(s) link.","URL形式が不正です。完全なリンクを入力","URL 형식 오류. 전체 링크를 입력하세요","Неверный URL. Введите полную ссылку.","URL invalide. Veuillez saisir un lien http(s) complet.","URL ungültig. Bitte vollständigen http(s)-Link eingeben.","URL no válida. Introduce un enlace http(s) completo.","URL inválido. Introduza uma ligação http(s) completa.","URL non valido. Inserisci un link http(s) completo."],
+        "拉取超时（15 秒），请检查地址或网络": ["Fetch timed out (15s). Check the URL or network.","取得タイムアウト（15秒）。URL・ネットワークを確認","가져오기 시간 초과 (15초). URL/네트워크 확인","Таймаут (15 с). Проверьте URL или сеть.","Délai dépassé (15 s). Vérifiez l'URL ou le réseau.","Timeout (15 s). URL oder Netzwerk prüfen.","Tiempo agotado (15 s). Comprueba la URL o la red.","Tempo limite (15 s). Verifique o URL ou a rede.","Timeout (15 s). Controlla l'URL o la rete."],
+        "正在拉取插件源码…": ["Fetching plugin source…","ソースを取得中…","소스 가져오는 중…","Загрузка исходного кода…","Récupération du code source du plugin…","Plugin-Quellcode wird abgerufen…","Obteniendo el código fuente del plugin…","A obter o código-fonte do plugin…","Recupero del codice sorgente del plugin…"],
+        "正在批量解析安装…": ["Parsing and installing in batch…","一括解析・インストール中…","일괄 분석·설치 중…","Пакетный разбор и установка…","Analyse et installation groupées…","Stapelanalyse und Installation…","Analizando e instalando por lotes…","A analisar e instalar em lote…","Analisi e installazione in blocco…"],
+        "解析失败：无法识别的插件源码，请检查元数据头与代码格式": ["Parse failed: unrecognized plugin source. Check the metadata header and code format.","解析失敗：認識できないソース。メタデータと形式を確認","분석 실패: 인식 불가 소스. 메타데이터와 형식 확인","Ошибка разбора: неопознанный код. Проверьте метаданные и формат.","Échec de l'analyse : source du plugin non reconnue. Vérifiez les métadonnées et le format du code.","Analyse fehlgeschlagen: Plugin-Quelle nicht erkannt. Metadaten-Kopf und Codeformat prüfen.","Error de análisis: código fuente del plugin no reconocido. Comprueba los metadatos y el formato del código.","Falha na análise: código-fonte do plugin não reconhecido. Verifique os metadados e o formato do código.","Analisi non riuscita: sorgente del plugin non riconosciuta. Controlla i metadati e il formato del codice."],
+        "内容疑似网页或错误页（以 < 开头），不是 .jsc 插件源码": ["Content looks like a web page or error page (starts with \"<\"), not .jsc plugin source.","内容がWebページの可能性（<で開始）。.jscではありません","내용이 웹페이지로 보임(< 시작). .jsc가 아님","Похоже на веб-страницу (начинается с \"<\"), не .jsc","Le contenu ressemble à une page web ou d'erreur (commence par « < »), pas à une source de plugin .jsc.","Der Inhalt sieht wie eine Web-/Fehlerseite aus (beginnt mit \"<\"), kein .jsc-Plugin-Quellcode.","El contenido parece una página web o de error (empieza por \"<\"), no código fuente de un plugin .jsc.","O conteúdo parece uma página web ou de erro (começa por \"<\"), não código-fonte de plugin .jsc.","Il contenuto sembra una pagina web o di errore (inizia con \"<\"), non una sorgente di plugin .jsc."],
+        "内容为空，没有可安装的插件源码": ["Content is empty; no installable plugin source.","内容が空。インストール可能なソースがありません","내용이 비어 있음. 설치할 소스 없음","Содержимое пусто; нет кода для установки","Le contenu est vide ; aucune source de plugin installable.","Inhalt leer; keine installierbare Plugin-Quelle.","El contenido está vacío; no hay código fuente de plugin instalable.","O conteúdo está vazio; sem código-fonte de plugin instalável.","Il contenuto è vuoto; nessuna sorgente di plugin installabile."],
+        "内容包含二进制字符，无法按文本插件解析": ["Content contains binary characters; cannot parse as a text plugin.","バイナリ文字を含むためテキスト解析できません","이진 문자 포함, 텍스트 파싱 불가","Содержит двоичные символы; разбор невозможен","Le contenu contient des caractères binaires ; analyse en tant que plugin texte impossible.","Der Inhalt enthält Binärzeichen; keine Analyse als Text-Plugin möglich.","El contenido contiene caracteres binarios; no se puede analizar como plugin de texto.","O conteúdo contém caracteres binários; não é possível analisar como plugin de texto.","Il contenuto contiene caratteri binari; impossibile analizzarlo come plugin di testo."],
+        "（未检测到 @id/@name 元数据头，已自动生成 ID）": ["(@id/@name metadata header not detected; ID auto-generated)","（@id/@name未検出。IDを自動生成）","(@id/@name 미감지. ID 자동 생성)","(@id/@name не обнаружены; ID создан автоматически)","(@id/@name non détectés ; ID généré automatiquement)","(@id/@name nicht erkannt; ID automatisch erzeugt)","(@id/@name no detectados; ID generado automáticamente)","(@id/@name não detetados; ID gerado automaticamente)","(@id/@name non rilevati; ID generato automaticamente)"],
+        "安装于": ["Installed at","導入日:","설치일:","Установлен:","Installé le","Installiert am","Instalado el","Instalado em","Installato il"],
+        "创建于": ["Created at","作成日:","생성일:","Создан:","Créé le","Erstellt am","Creado el","Criado em","Creato il"],
+        "已启用": ["Enabled","有効","사용 중","Включён","Activé","Aktiviert","Activado","Ativado","Attivato"],
+        "已禁用": ["Disabled","無効","중지됨","Отключён","Désactivé","Deaktiviert","Desactivado","Desativado","Disattivato"],
+        "点击启用": ["Click to enable","クリックで有効化","클릭하여 사용","Нажмите, чтобы включить","Touchez pour activer","Zum Aktivieren tippen","Toca para activar","Toque para ativar","Tocca per attivare"],
+        "点击禁用": ["Click to disable","クリックで無効化","클릭하여 중지","Нажмите, чтобы отключить","Touchez pour désactiver","Zum Deaktivieren tippen","Toca para desactivar","Toque para desativar","Tocca per disattivare"],
+        // 插件权限标签
+        "定时任务": ["Scheduled Tasks","定時タスク","예약 작업","Расписание","Tâches planifiées","Geplante Aufgaben","Tareas programadas","Tarefas agendadas","Attività pianificate"],
+        "独立存储": ["Independent Storage","独立ストレージ","독립 저장소","Отдельное хранилище","Stockage indépendant","Eigenständiger Speicher","Almacenamiento independiente","Armazenamento independente","Archiviazione indipendente"],
+        "工具栏按钮": ["Toolbar Button","ツールバーボタン","툴바 버튼","Кнопка панели","Bouton de barre d'outils","Symbolleisten-Button","Botón de barra de herramientas","Botão da barra de ferramentas","Pulsante della barra degli strumenti"],
+        "气泡菜单项": ["Bubble Menu Item","吹き出しメニュー項目","말풍선 메뉴 항목","Пункт меню","Élément de menu de bulle","Sprechblasen-Menüeintrag","Elemento del menú de burbuja","Item do menu de balão","Voce del menu a bolla"],
+        "底部导航": ["Bottom Navigation","下部ナビ","하단 내비게이션","Нижняя навигация","Navigation basse","Untere Navigation","Navegación inferior","Navegação inferior","Navigazione inferiore"],
+        "发送前拦截": ["Pre-send Hook","送信前フック","전송 전 후크","Перехват отправки","Interception avant envoi","Hook vor dem Senden","Intercepción antes de enviar","Interceção antes de enviar","Intercetto prima dell'invio"],
+        "接收后拦截": ["Post-receive Hook","受信後フック","수신 후 후크","Перехват приёма","Interception après réception","Hook nach dem Empfang","Intercepción tras recibir","Interceção após receber","Intercetto dopo la ricezione"],
+        "网络请求": ["Network Request","ネットワーク要求","네트워크 요청","Сетевые запросы","Requêtes réseau","Netzwerkanfragen","Solicitudes de red","Pedidos de rede","Richieste di rete"],
+        "文件访问": ["File Access","ファイルアクセス","파일 접근","Доступ к файлам","Accès aux fichiers","Dateizugriff","Acceso a archivos","Acesso a ficheiros","Accesso ai file"],
+        "系统通知": ["System Notification","システム通知","시스템 알림","Уведомления","Notifications système","Systembenachrichtigungen","Notificaciones del sistema","Notificações do sistema","Notifiche di sistema"],
+        "消息渲染": ["Message Rendering","メッセージ描画","메시지 렌더링","Отрисовка сообщений","Rendu des messages","Nachrichten-Rendering","Renderizado de mensajes","Renderização de mensagens","Rendering dei messaggi"],
+        "确定要卸载该插件吗？该插件所存的独立数据也将被一并清理。": ["Uninstall this plugin? Its independent storage will also be cleared.","このプラグインを削除しますか？独立データも消去されます。","이 플러그인을 제거할까요? 저장 데이터도 함께 지워집니다.","Удалить плагин? Его данные также будут очищены.","Désinstaller ce plugin ? Les données indépendantes qu'il a stockées seront également effacées.","Dieses Plugin deinstallieren? Die unabhängig gespeicherten Daten werden ebenfalls gelöscht.","¿Desinstalar este plugin? Los datos independientes almacenados por él también se borrarán.","Desinstalar este plugin? Os dados independentes por ele armazenados também serão limpos.","Disinstallare questo plugin? Anche i dati indipendenti da esso archiviati verranno cancellati."],
+        // ===== 系统消息 =====
+        "你撤回了一条消息": ["You recalled a message","メッセージを取り消しました","메시지를 취소했습니다","Вы отозвали сообщение","Vous avez retiré un message","Du hast eine Nachricht zurückgerufen","Has retirado un mensaje","Retiraste uma mensagem","Hai ritirato un messaggio"],
+        "对方撤回了一条消息": ["Contact recalled a message","相手がメッセージを取り消しました","상대가 메시지를 취소했습니다","Контакт отозвал сообщение","Le contact a retiré un message","Der Kontakt hat eine Nachricht zurückgerufen","El contacto retiró un mensaje","O contacto retirou uma mensagem","Il contatto ha ritirato un messaggio"],
+        "发送了一条系统消息": ["sent a system message","システムメッセージを送信しました","시스템 메시지를 보냈습니다","отправил системное сообщение","a envoyé un message système","hat eine Systemnachricht gesendet","envió un mensaje del sistema","enviou uma mensagem de sistema","ha inviato un messaggio di sistema"],
+        "添加你为好友": ["added you as a friend","あなたを友達に追加しました","당신을 친구로 추가했습니다","добавил вас в друзья","vous a ajouté comme ami","hat dich als Freund hinzugefügt","te añadió como amigo","adicionou-te como amigo","ti ha aggiunto come amico"],
+        "对方添加你为好友": ["Contact added you as a friend","相手があなたを友達追加しました","상대가 친구로 추가했습니다","Контакт добавил вас","Le contact vous a ajouté comme ami","Der Kontakt hat dich als Freund hinzugefügt","El contacto te añadió como amigo","O contacto adicionou-te como amigo","Il contatto ti ha aggiunto come amico"],
+        "接受了你的好友请求": ["accepted your friend request","友達リクエストを承認しました","친구 요청을 수락했습니다","принял вашу заявку","a accepté votre demande d'ami","hat deine Freundschaftsanfrage angenommen","aceptó tu solicitud de amistad","aceitou o teu pedido de amizade","ha accettato la tua richiesta di amicizia"],
+        "拒绝了你的好友请求": ["rejected your friend request","友達リクエストを拒否しました","친구 요청을 거절했습니다","отклонил вашу заявку","a refusé votre demande d'ami","hat deine Freundschaftsanfrage abgelehnt","rechazó tu solicitud de amistad","recusou o teu pedido de amizade","ha rifiutato la tua richiesta di amicizia"],
+        "对方接受了你的好友请求": ["Accepted your friend request","リクエストが承認されました","요청이 수락되었습니다","Заявка принята","Demande d'ami acceptée","Freundschaftsanfrage angenommen","Solicitud de amistad aceptada","Pedido de amizade aceite","Richiesta di amicizia accettata"],
+        "对方拒绝了你的好友请求": ["Rejected your friend request","リクエストが拒否されました","요청이 거절되었습니다","Заявка отклонена","Demande d'ami refusée","Freundschaftsanfrage abgelehnt","Solicitud de amistad rechazada","Pedido de amizade recusado","Richiesta di amicizia rifiutata"],
+        "删除了你": ["deleted you","あなたを削除しました","당신을 삭제했습니다","удалил вас","vous a supprimé","hat dich gelöscht","te eliminó","eliminou-te","ti ha eliminato"],
+        "对方不在线": ["Contact is offline","相手がオフラインです","상대가 오프라인입니다","Контакт офлайн","Le contact est hors ligne","Der Kontakt ist offline","El contacto no está en línea","O contacto está offline","Il contatto è offline"],
+        "对方不在线，无法发送消息": ["Contact is offline, cannot send message","オフラインのため送信できません","오프라인이라 메시지 전송 불가","Офлайн — сообщение не отправить","Contact hors ligne, envoi de message impossible","Kontakt offline, Nachricht kann nicht gesendet werden","Contacto no en línea, no se puede enviar el mensaje","Contacto offline, não é possível enviar a mensagem","Contatto offline, impossibile inviare il messaggio"],
+        "对方不在线，无法发送文件": ["Contact is offline, cannot send file","オフラインのためファイルを送信できません","오프라인이라 파일 전송 불가","Офлайн — файл не отправить","Contact hors ligne, envoi de fichier impossible","Kontakt offline, Datei kann nicht gesendet werden","Contacto no en línea, no se puede enviar el archivo","Contacto offline, não é possível enviar o ficheiro","Contatto offline, impossibile inviare il file"],
+        "对方不在线，无法发送": ["Contact is offline, cannot send","オフラインのため送信できません","오프라인이라 전송 불가","Офлайн — отправка невозможна","Contact hors ligne, envoi impossible","Kontakt offline, Senden nicht möglich","Contacto no en línea, no se puede enviar","Contacto offline, não é possível enviar","Contatto offline, impossibile inviare"],
+        "你跟对方还不是好友": ["You are not friends with this contact","まだ友達ではありません","아직 친구가 아닙니다","Вы ещё не друзья","Vous n'êtes pas encore amis","Ihr seid noch nicht Freunde","Aún no son amigos","Ainda não são amigos","Non siete ancora amici"],
+        "你跟对方还不是好友，请添加Ta为好友": ["You are not friends. Please add them first.","未友達です。先に追加してください","친구가 아닙니다. 먼저 추가하세요","Вы не друзья. Сначала добавьте.","Vous n'êtes pas amis. Ajoutez-le d'abord comme ami.","Ihr seid nicht Freunde. Bitte zuerst als Freund hinzufügen.","No son amigos. Añádelo primero como amigo.","Não são amigos. Adicione-o primeiro como amigo.","Non siete amici. Aggiungetelo prima come amico."],
+        "你跟对方还不是好友，请添加Ta为好友。": ["You are not friends. Please add them first.","未友達です。先に追加してください。","친구가 아닙니다. 먼저 추가하세요.","Вы не друзья. Сначала добавьте.","Vous n'êtes pas amis. Ajoutez-le d'abord comme ami.","Ihr seid nicht Freunde. Bitte zuerst als Freund hinzufügen.","No son amigos. Añádelo primero como amigo.","Não são amigos. Adicione-o primeiro como amigo.","Non siete amici. Aggiungetelo prima come amico."],
+        "对方账号已重置或将你删除，请先加TA为好友。": ["Contact has reset their account or removed you. Please add them as a friend first.","相手がリセットまたは削除した可能性があります。先に追加してください。","상대가 초기화 또는 삭제했을 수 있습니다. 먼저 추가하세요.","Контакт сбросил аккаунт или удалил вас. Сначала добавьте.","Le contact a réinitialisé son compte ou vous a supprimé. Ajoutez-le d'abord comme ami.","Der Kontakt hat sein Konto zurückgesetzt oder dich gelöscht. Bitte zuerst als Freund hinzufügen.","El contacto restableció su cuenta o te eliminó. Añádelo primero como amigo.","O contacto reiniciou a conta ou eliminou-te. Adicione-o primeiro como amigo.","Il contatto ha reimpostato il suo account o ti ha eliminato. Aggiungelo prima come amico."],
+        // ===== 关于 / 声明 =====
+        "免责声明": ["Disclaimer","免責事項","면책 조항","Отказ от ответственности","Avertissement","Haftungsausschluss","Aviso legal","Aviso legal","Avvertenza"],
+        "修改声明": ["Modification Notice","改変について","수정 안내","О изменениях","Note sur les modifications","Hinweis zu Änderungen","Aviso de modificaciones","Aviso de modificações","Nota sulle modifiche"],
+        "网络环境与合规性": ["Network & Compliance","ネットワークとコンプライアンス","네트워크와 규정 준수","Сеть и правомерность","Réseau et conformité","Netzwerk und Compliance","Red y cumplimiento","Rede e conformidade","Rete e conformità"],
+        "（!）关于": ["(!) About","（!）このアプリについて","(!) 정보","(!) О программе","(!) À propos","(!) Über","(!) Acerca de","(!) Sobre","(!) Info"],
+        "SuChat 是一款纯点对点（P2P）、无中心服务器的通讯工具。所有数据均在用户端本地加密与存储，开发者/作者无法访问、记录或审查任何用户的通讯内容。用户对自己通过该软件传输、分享的所有内容负全部法律责任。": ["SuChat is a pure peer-to-peer (P2P), serverless messaging tool. All data is encrypted and stored locally on the user's device. Developers/authors cannot access, record, or review any user communications. Users bear full legal responsibility for all content they transmit or share through this software.","SuChatは純P2P型・中央サーバーなしの通信ツールです。全データは端末内で暗号化・保存され、開発者/作者は通信内容へアクセス・記録・審査できません。本ソフトで送信・共有した全内容の法的責任はユーザーにあります。","SuChat는 순수 P2P·중앙 서버 없는 통신 도구입니다. 모든 데이터는 기기에서 암호화·저장되며, 개발자/작성자는 통신 내용에 접근·기록·검토할 수 없습니다. 전송·공유한 모든 내용의 법적 책임은 사용자에게 있습니다.","SuChat — чистое P2P-средство связи без центрального сервера. Все данные шифруются и хранятся локально; разработчики не имеют доступа к переписке. Пользователь несёт полную ответственность за весь передаваемый контент.","SuChat est un outil de communication P2P sans serveur central. Toutes les données sont chiffrées et stockées localement sur l'appareil ; les développeurs n'ont aucun accès au contenu des échanges. L'utilisateur assume l'entière responsabilité légale de tout contenu transmis ou partagé via ce logiciel.","SuChat ist ein reines P2P-Kommunikationstool ohne zentralen Server. Alle Daten werden lokal auf dem Gerät verschlüsselt und gespeichert; die Entwickler haben keinen Zugriff auf die Kommunikation. Der Nutzer trägt die volle rechtliche Verantwortung für alle über diese Software übertragenen Inhalte.","SuChat es una herramienta de comunicación P2P sin servidor central. Todos los datos se cifran y almacenan localmente en el dispositivo; los desarrolladores no pueden acceder al contenido de las comunicaciones. El usuario asume toda la responsabilidad legal por el contenido que transmita o comparta.","O SuChat é uma ferramenta de comunicação P2P sem servidor central. Todos os dados são cifrados e armazenados localmente no aparelho; os desenvolvedores não têm acesso ao conteúdo das comunicações. O utilizador assume toda a responsabilidade legal pelo conteúdo transmitido ou partilhado.","SuChat è uno strumento di comunicazione P2P senza server centrale. Tutti i dati vengono cifrati e archiviati localmente sul dispositivo; gli sviluppatori non hanno accesso al contenuto delle comunicazioni. L'utente si assume la piena responsabilità legale per tutti i contenuti trasmessi o condivisi."],
+        "本软件为开源/公开分发项目。任何第三方对原始代码的修改、篡改或二次分发，均由第三方自行承担后果。请在下载/接收文件时确认文件来源安全，作者不对经过二次修改的版本负责。": ["This software is an open-source / publicly distributed project. Any third party who modifies, tampers with, or redistributes the original code bears the consequences themselves. Please verify the source when downloading files. The author is not responsible for modified versions.","本ソフトはオープンソース/公開配布プロジェクトです。第三者による改変・再配布の結果は自己責任です。ダウンロード時は出所を確認してください。改変版について作者は責任を負いません。","본 소프트웨어는 오픈소스/공개 배포 프로젝트입니다. 제3자의 수정·재배포 결과는 제3자의 책임입니다. 다운로드 시 출처를 확인하세요. 수정 버전에 대해 작성자는 책임지지 않습니다.","Это проект с открытым кодом. Любые изменения и повторное распространение третьими лицами — их ответственность. Проверяйте источник файлов. Автор не отвечает за изменённые версии.","Ce logiciel est un projet open source distribué publiquement. Toute modification ou redistribution du code original par des tiers se fait sous leur seule responsabilité. Vérifiez la source des fichiers téléchargés ; l'auteur n'est pas responsable des versions modifiées.","Diese Software ist ein öffentlich verbreitetes Open-Source-Projekt. Änderungen oder Weiterverbreitung des Originalcodes durch Dritte erfolgen auf deren eigene Verantwortung. Prüfen Sie die Quelle heruntergeladener Dateien; der Autor haftet nicht für veränderte Versionen.","Este software es un proyecto de código abierto distribuido públicamente. Cualquier modificación o redistribución del código original por terceros es responsabilidad de estos. Verifica la fuente al descargar archivos; el autor no se hace responsable de las versiones modificadas.","Este software é um projeto de código aberto distribuído publicamente. Qualquer modificação ou redistribuição do código original por terceiros é da responsabilidade destes. Verifique a origem dos ficheiros transferidos; o autor não responde por versões modificadas.","Questo software è un progetto open source distribuito pubblicamente. Qualsiasi modifica o ridistribuzione del codice originale da parte di terzi è a loro responsabilità. Verifica l'origine dei file scaricati; l'autore non risponde per le versioni modificate."],
+        "请勿将本软件用于任何违反中华人民共和国法律法规及当地法律的活动。用户不得利用本软件传输任何违法、违禁信息。作者保留追究恶意使用行为法律责任的权利。": ["Do not use this software for any activity that violates the laws of the People's Republic of China or local laws. Users must not transmit any illegal or prohibited content. The author reserves the right to pursue legal liability for malicious use.","中華人民共和国の法令および現地法に違反する活動に本ソフトを使用しないでください。違法・有害情報の送信は禁止です。悪意ある使用については法的責任を追及する場合があります。","중화인민공화국 법률 및 현지 법을 위반하는 활동에 본 소프트웨어를 사용하지 마세요. 불법·금지 정보 전송은 금지됩니다. 악의적 사용에 대한 법적 책임을 추구할 수 있습니다.","Не используйте программу для деятельности, нарушающей законы КНР и местные законы. Запрещена передача незаконного контента. Автор оставляет право привлечь виновных к ответственности.","N'utilisez pas ce logiciel pour des activités contraires aux lois de la République populaire de Chine ou aux lois locales. La transmission de contenus illégaux est interdite. L'auteur se réserve le droit d'engager des poursuites en cas d'usage malveillant.","Verwenden Sie diese Software nicht für Aktivitäten, die gegen die Gesetze der Volksrepublik China oder lokale Gesetze verstoßen. Die Übertragung illegaler Inhalte ist untersagt. Der Autor behält sich rechtliche Schritte bei missbräuchlicher Nutzung vor.","No use este software para actividades que contravengan las leyes de la República Popular China o las leyes locales. Está prohibido transmitir contenidos ilegales. El autor se reserva el derecho de emprender acciones legales por uso malintencionado.","Não utilize este software para atividades que contravenham as leis da República Popular da China ou as leis locais. É proibido transmitir conteúdos ilegais. O autor reserva-se o direito de tomar medidas legais em caso de uso malicioso.","Non usare questo software per attività che violino le leggi della Repubblica Popolare Cinese o le leggi locali. È vietato trasmettere contenuti illegali. L'autore si riserva il diritto di procedere legalmente in caso di uso doloso."],
+        "当前地址不属于 SuChat 的页面。": ["This address is not a SuChat page.","このアドレスはSuChatのページではありません。","이 주소는 SuChat 페이지가 아닙니다.","Этот адрес не является страницей SuChat.","Cette adresse n'est pas une page SuChat.","Diese Adresse ist keine SuChat-Seite.","Esta dirección no es una página de SuChat.","Este endereço não é uma página do SuChat.","Questo indirizzo non è una pagina SuChat."],
+        "当前地址不属于 SuChat 的页面，请检查链接或从下方导航返回。": ["This address is not a SuChat page. Check the link or return via the navigation below.","アドレスを確認するか、下部ナビから戻ってください。","주소를 확인하거나 하단 내비게이션으로 돌아가세요.","Проверьте ссылку или вернитесь через навигацию снизу.","Cette adresse n'est pas une page SuChat. Vérifiez le lien ou revenez via la navigation ci-dessous.","Diese Adresse ist keine SuChat-Seite. Link prüfen oder über die Navigation unten zurückkehren.","Esta dirección no es una página de SuChat. Comprueba el enlace o vuelve desde la navegación inferior.","Este endereço não é uma página do SuChat. Verifique a ligação ou regresse pela navegação inferior.","Questo indirizzo non è una pagina SuChat. Controlla il link o torna tramite la navigazione in basso."],
+        "这个地址无法识别": ["Unrecognized address","アドレスを認識できません","주소를 인식할 수 없습니다","Адрес не распознан","Adresse non reconnue","Adresse nicht erkannt","Dirección no reconocida","Endereço não reconhecido","Indirizzo non riconosciuto"],
+        // ===== 其他 =====
+        "旅行者": ["Traveler","旅人","여행자","Путник","Voyageur","Reisender","Viajero","Viajante","Viaggiatore"],
+        "设置": ["Settings","設定","설정","Настройки","Paramètres","Einstellungen","Ajustes","Definições","Impostazioni"],
+        "已启动，单击消息弹出操作菜单，双击文件预览": ["started. Tap a message for the action menu; double-tap files to preview.","起動済み。メッセージをタップでメニュー、ファイルはダブルタップでプレビュー","실행됨. 메시지 탭하여 메뉴, 파일 더블탭 미리보기","Запущено. Нажмите сообщение для меню; двойное нажатие — предпросмотр.","démarré. Touchez un message pour le menu d'actions ; double-touchez un fichier pour le prévisualiser.","gestartet. Tippe auf eine Nachricht für das Aktionsmenü; doppeltippe auf eine Datei für die Vorschau.","iniciado. Toca un mensaje para el menú de acciones; doble toque en un archivo para previsualizarlo.","iniciado. Toque numa mensagem para o menu de ações; duplo toque num ficheiro para o pré-visualizar.","avviato. Tocca un messaggio per il menu delle azioni; doppio tocco su un file per l'anteprima."],
+        "请先进入聊天": ["Enter a chat first","先にチャットへ入ってください","먼저 채팅에 들어가세요","Сначала откройте чат","Entrez d'abord dans une discussion","Öffne zuerst einen Chat","Entra primero en un chat","Entre primeiro numa conversa","Entra prima in una chat"],
+        "确定要重置账号吗？这将：\n\n• 生成新的随机ID\n• 还原默认昵称（Su用户）\n• 清除自定义头像\n• 删除所有聊天记录和会话\n• 删除所有好友和请求记录\n• 删除所有自定义表情包\n\n此操作不可撤销！": ["Reset this account? This will:\n\n• Generate a new random ID\n• Restore the default nickname (Su User)\n• Remove the custom avatar\n• Delete all chat history and conversations\n• Delete all friends and requests\n• Delete all custom stickers\n\nThis action cannot be undone!","アカウントをリセットしますか？\n\n• 新しいランダムIDを生成\n• 既定ニックネーム（Suユーザー）に戻す\n• カスタムアイコンを削除\n• 全チャット履歴と会話を削除\n• 全友達とリクエストを削除\n• 全カスタムスタンプを削除\n\nこの操作は元に戻せません！","계정을 초기화하시겠습니까?\n\n• 새 무작위 ID 생성\n• 기본 닉네임(Su 사용자) 복원\n• 사용자 지정 사진 삭제\n• 모든 채팅 기록·대화 삭제\n• 모든 친구·요청 삭제\n• 모든 사용자 스티커 삭제\n\n되돌릴 수 없습니다!","Сбросить аккаунт? Это:\n\n• создаст новый случайный ID\n• вернёт ник по умолчанию (Su-пользователь)\n• удалит аватар\n• удалит всю историю и диалоги\n• удалит друзей и заявки\n• удалит стикеры\n\nДействие необратимо!","Réinitialiser ce compte ? Cela :\n\n• Générera un nouvel ID aléatoire\n• Restaurera le pseudo par défaut (Utilisateur Su)\n• Supprimera l'avatar personnalisé\n• Effacera tout l'historique et les conversations\n• Supprimera tous les amis et demandes\n• Supprimera tous les stickers personnalisés\n\nAction irréversible !","Dieses Konto zurücksetzen? Dies:\n\n• erstellt eine neue zufällige ID\n• stellt den Standard-Nicknamen (Su-Benutzer) wieder her\n• entfernt den benutzerdefinierten Avatar\n• löscht den gesamten Verlauf und alle Unterhaltungen\n• löscht alle Freunde und Anfragen\n• löscht alle benutzerdefinierten Sticker\n\nNicht rückgängig machbar!","¿Restablecer esta cuenta? Esto:\n\n• Generará un nuevo ID aleatorio\n• Restaurará el apodo predeterminado (Usuario Su)\n• Eliminará el avatar personalizado\n• Borrará todo el historial y las conversaciones\n• Eliminará todos los amigos y solicitudes\n• Eliminará todos los stickers personalizados\n\n¡No se puede deshacer!","Reiniciar esta conta? Isto:\n\n• Irá gerar um novo ID aleatório\n• Restaurará a alcunha predefinida (Utilizador Su)\n• Removerá o avatar personalizado\n• Limpará todo o histórico e as conversas\n• Eliminará todos os amigos e pedidos\n• Eliminará todos os stickers personalizados\n\nAção irreversível!","Reimpostare questo account? Ciò:\n\n• Genererà un nuovo ID casuale\n• Ripristinerà il nickname predefinito (Utente Su)\n• Rimuoverà l'avatar personalizzato\n• Cancellerà tutta la cronologia e le conversazioni\n• Eliminerà tutti gli amici e le richieste\n• Eliminerà tutti gli sticker personalizzati\n\nAzione irreversibile!"],
+        "将创建一个全新的空账号（新ID、默认昵称），当前账号数据不会丢失。\n\n确定继续？": ["A brand-new empty account will be created (new ID, default nickname). Current account data will not be lost.\n\nContinue?","完全な新規アカウント（新ID・既定ニックネーム）を作成します。現在のデータは失われません。\n\n続行しますか？","완전히 새로운 빈 계정(새 ID, 기본 닉네임)이 생성됩니다. 현재 데이터는 사라지지 않습니다.\n\n계속할까요?","Будет создан новый пустой аккаунт (новый ID, ник по умолчанию). Текущие данные не пропадут.\n\nПродолжить?","Un tout nouveau compte vide sera créé (nouvel ID, pseudo par défaut). Les données du compte actuel ne seront pas perdues.\n\nContinuer ?","Es wird ein brandneues leeres Konto erstellt (neue ID, Standard-Nickname). Die Daten des aktuellen Kontos gehen nicht verloren.\n\nFortfahren?","Se creará una cuenta nueva y vacía (nuevo ID, apodo predeterminado). Los datos de la cuenta actual no se perderán.\n\n¿Continuar?","Será criada uma conta nova e vazia (novo ID, alcunha predefinida). Os dados da conta atual não serão perdidos.\n\nContinuar?","Verrà creato un account nuovo e vuoto (nuovo ID, nickname predefinito). I dati dell'account attuale non andranno persi.\n\nContinuare?"],
+        "确定导入此账号备份吗？\n\n• 将作为新账号添加到账号列表\n• 当前账号数据不会丢失\n\n请确认继续。": ["Import this account backup?\n\n• It will be added as a new account to the account list\n• Current account data will not be lost\n\nPlease confirm.","このバックアップをインポートしますか？\n\n• 新アカウントとして一覧に追加\n• 現在のデータは失われません\n\n確認してください。","이 백업을 가져올까요?\n\n• 새 계정으로 목록에 추가\n• 현재 데이터는 사라지지 않음\n\n확인해주세요.","Импортировать эту копию?\n\n• Будет добавлена как новый аккаунт\n• Текущие данные не пропадут\n\nПодтвердите.","Importer cette sauvegarde de compte ?\n\n• Elle sera ajoutée comme nouveau compte à la liste\n• Les données du compte actuel ne seront pas perdues\n\nVeuillez confirmer.","Dieses Konto-Backup importieren?\n\n• Es wird als neues Konto zur Liste hinzugefügt\n• Die Daten des aktuellen Kontos gehen nicht verloren\n\nBitte bestätigen.","¿Importar esta copia de seguridad?\n\n• Se añadirá como nueva cuenta a la lista\n• Los datos de la cuenta actual no se perderán\n\nConfirma, por favor.","Importar esta cópia de segurança?\n\n• Será adicionada como nova conta à lista\n• Os dados da conta atual não serão perdidos\n\nConfirme, por favor.","Importare questo backup dell'account?\n\n• Verrà aggiunto come nuovo account all'elenco\n• I dati dell'account attuale non andranno persi\n\nConfermare, prego."]
+    };
+
+    /* ========================================================
+     *  变量插值 pattern 规则（值为 9 语模板，可用 $1 $2）
+     * ====================================================== */
+        var PATTERNS = [
+        // 前三条为整句精确匹配；其余允许任意 emoji/符号前缀（$1 保留前缀），并处理中文冒号
+        [new RegExp("^插件「(.+)」已安装，但运行失败$"), ["Plugin \"$1\" installed, but failed to run","プラグイン「$1」を導入しましたが、実行に失敗","플러그인 \"$1\" 설치되었지만 실행 실패","Плагин \"$1\" установлен, но не запускается","Plugin « $1 » installé, mais échec au démarrage","Plugin \"$1\" installiert, aber Ausführung fehlgeschlagen","Plugin \"$1\" instalado, pero falló al ejecutarse","Plugin \"$1\" instalado, mas falhou ao executar","Plugin \"$1\" installato, ma esecuzione non riuscita"]],
+        [new RegExp("^插件「(.+)」已安装$"), ["Plugin \"$1\" installed","プラグイン「$1」を導入しました","플러그인 \"$1\" 설치됨","Плагин \"$1\" установлен","Plugin « $1 » installé","Plugin \"$1\" installiert","Plugin \"$1\" instalado","Plugin \"$1\" instalado","Plugin \"$1\" installato"]],
+        [new RegExp("^已安装「(.+)」$"), ["Installed \"$1\"","「$1」を導入しました","\"$1\" 설치됨","Установлено: \"$1\"","« $1 » installé","\"$1\" installiert","\"$1\" instalado","\"$1\" instalado","\"$1\" installato"]],
+        [new RegExp("^([^\\u4e00-\\u9fff]*)插件安装失败：(.+)$"), ["$1Plugin install failed: $2","$1プラグイン導入失敗: $2","$1플러그인 설치 실패: $2","$1Ошибка установки плагина: $2","$1Échec de l'installation du plugin : $2","$1Plugin-Installation fehlgeschlagen: $2","$1Error al instalar el plugin: $2","$1Falha ao instalar o plugin: $2","$1Installazione del plugin non riuscita: $2"]],
+        [new RegExp("^([^\\u4e00-\\u9fff]*)安装失败：(.+)$"), ["$1Install failed: $2","$1導入失敗: $2","$1설치 실패: $2","$1Ошибка установки: $2","$1Échec de l'installation : $2","$1Installation fehlgeschlagen: $2","$1Error al instalar: $2","$1Falha ao instalar: $2","$1Installazione non riuscita: $2"]],
+        [new RegExp("^([^\\u4e00-\\u9fff]*)导出失败：(.+)$"), ["$1Export failed: $2","$1エクスポート失敗: $2","$1내보내기 실패: $2","$1Ошибка экспорта: $2","$1Échec de l'exportation : $2","$1Export fehlgeschlagen: $2","$1Error al exportar: $2","$1Falha ao exportar: $2","$1Esportazione non riuscita: $2"]],
+        [new RegExp("^([^\\u4e00-\\u9fff]*)导入失败：(.+)$"), ["$1Import failed: $2","$1インポート失敗: $2","$1가져오기 실패: $2","$1Ошибка импорта: $2","$1Échec de l'importation : $2","$1Import fehlgeschlagen: $2","$1Error al importar: $2","$1Falha ao importar: $2","$1Importazione non riuscita: $2"]],
+        [new RegExp("^([^\\u4e00-\\u9fff]*)导入贴纸失败:(.+)$"), ["$1Sticker import failed: $2","$1スタンプの導入に失敗: $2","$1스티커 가져오기 실패: $2","$1Ошибка импорта стикеров: $2","$1Échec de l'import des stickers : $2","$1Sticker-Import fehlgeschlagen: $2","$1Error al importar stickers: $2","$1Falha ao importar stickers: $2","$1Importazione degli sticker non riuscita: $2"]],
+        [new RegExp("^([^\\u4e00-\\u9fff]*)拉取失败：(.+)$"), ["$1Fetch failed: $2","$1取得失敗: $2","$1가져오기 실패: $2","$1Ошибка загрузки: $2","$1Échec de la récupération : $2","$1Abrufen fehlgeschlagen: $2","$1Error al obtener: $2","$1Falha ao obter: $2","$1Recupero non riuscito: $2"]],
+        [new RegExp("^([^\\u4e00-\\u9fff]*)保存失败：(.+)$"), ["$1Save failed: $2","$1保存失敗: $2","$1저장 실패: $2","$1Ошибка сохранения: $2","$1Échec de l'enregistrement : $2","$1Speichern fehlgeschlagen: $2","$1Error al guardar: $2","$1Falha ao guardar: $2","$1Salvataggio non riuscito: $2"]],
+        [new RegExp("^([^\\u4e00-\\u9fff]*)已复制：(.+)$"), ["$1Copied: $2","$1コピーしました: $2","$1복사됨: $2","$1Скопировано: $2","$1Copié : $2","$1Kopiert: $2","$1Copiado: $2","$1Copiado: $2","$1Copiato: $2"]],
+        [new RegExp("^([^\\u4e00-\\u9fff]*)已下载：(.+)$"), ["$1Downloaded: $2","$1ダウンロードしました: $2","$1다운로드됨: $2","$1Загружено: $2","$1Téléchargé : $2","$1Heruntergeladen: $2","$1Descargado: $2","$1Descarregado: $2","$1Scaricato: $2"]],
+        [new RegExp("^插件「(.+)」请求访问互联网（HTTP 请求）。\\n仅在你信任此插件时允许。$"), ["Plugin \"$1\" is requesting internet access (HTTP requests).\nOnly allow if you trust this plugin.","プラグイン「$1」がインターネット接続（HTTP）を要求しています。\n信頼できる場合のみ許可してください。","플러그인 \"$1\"이(가) 인터넷 접근(HTTP)을 요청합니다.\n신뢰할 때만 허용하세요.","Плагин \"$1\" запрашивает доступ в интернет (HTTP).\nРазрешайте только если доверяете ему.","Le plugin « $1 » demande l'accès à internet (requêtes HTTP).\nN'autorisez que si vous faites confiance à ce plugin.","Das Plugin \"$1\" fordert Internetzugriff (HTTP-Anfragen).\nNur erlauben, wenn Sie dem Plugin vertrauen.","El plugin \"$1\" solicita acceso a internet (peticiones HTTP).\nPermite solo si confías en este plugin.","O plugin \"$1\" pede acesso à internet (pedidos HTTP).\nPermita apenas se confiar neste plugin.","Il plugin \"$1\" richiede l'accesso a internet (richieste HTTP).\nConsenti solo se ti fidi di questo plugin."]],
+        [new RegExp("^确定要删除账号「(.+)」吗？\\n\\n• 该账号的聊天记录、好友、表情包、文件等将被永久删除\\n• 操作不可撤销\\n\\n请确认继续。$"), ["Delete account \"$1\"?\n\n• Chat history, friends, stickers and files of this account will be permanently deleted\n• This action cannot be undone\n\nPlease confirm.","アカウント「$1」を削除しますか？\n\n• 履歴・友達・スタンプ・ファイル等が完全に削除されます\n• 元に戻せません\n\n確認してください。","계정 \"$1\"을(를) 삭제할까요?\n\n• 기록·친구·스티커·파일이 영구 삭제됩니다\n• 되돌릴 수 없습니다\n\n확인해주세요.","Удалить аккаунт \"$1\"?\n\n• История, друзья, стикеры и файлы будут удалены навсегда\n• Действие необратимо\n\nПодтвердите.","Supprimer le compte « $1 » ?\n\n• L'historique, les amis, les stickers et les fichiers de ce compte seront définitivement supprimés\n• Action irréversible\n\nVeuillez confirmer.","Konto \"$1\" löschen?\n\n• Verlauf, Freunde, Sticker und Dateien dieses Kontos werden endgültig gelöscht\n• Nicht rückgängig machbar\n\nBitte bestätigen.","¿Eliminar la cuenta \"$1\"?\n\n• El historial, los amigos, los stickers y los archivos de esta cuenta se eliminarán permanentemente\n• La acción no se puede deshacer\n\nConfirma, por favor.","Eliminar a conta \"$1\"?\n\n• O histórico, os amigos, os stickers e os ficheiros desta conta serão eliminados permanentemente\n• Ação irreversível\n\nConfirme, por favor.","Eliminare l'account \"$1\"?\n\n• Cronologia, amici, sticker e file di questo account saranno eliminati definitivamente\n• Azione irreversibile\n\nConfermare, prego."]],
+        [new RegExp("^最多只能创建 (\\d+) 个账号，请先删除不需要的账号。$"), ["You can create up to $1 accounts. Delete unneeded ones first.","アカウントは最大$1件まで。不要なものを先に削除してください。","계정은 최대 $1개까지. 불필요한 것을 먼저 삭제하세요.","Максимум $1 аккаунтов. Сначала удалите ненужные.","Vous pouvez créer au maximum $1 comptes. Supprimez d'abord les comptes inutiles.","Es sind maximal $1 Konten möglich. Löschen Sie zuerst nicht benötigte.","Puedes crear hasta $1 cuentas. Elimina antes las que no necesites.","Pode criar no máximo $1 contas. Elimine primeiro as desnecessárias.","Puoi creare al massimo $1 account. Elimina prima quelli superflui."]],
+        [new RegExp("^最多只能创建 (\\d+) 个账号$"), ["You can create up to $1 accounts","アカウントは最大$1件まで","계정은 최대 $1개까지","Максимум $1 аккаунтов","Vous pouvez créer au maximum $1 comptes","Es sind maximal $1 Konten möglich","Puedes crear hasta $1 cuentas","Pode criar no máximo $1 contas","Puoi creare al massimo $1 account"]],
+        [new RegExp("^确定删除选中的 (\\d+) 项吗？此操作不可撤销。$"), ["Delete $1 selected item(s)? This action cannot be undone.","選択した$1件を削除しますか？元に戻せません。","선택한 $1개 항목을 삭제할까요? 되돌릴 수 없습니다.","Удалить выбранные элементы ($1)? Действие необратимо.","Supprimer les $1 éléments sélectionnés ? Cette action est irréversible.","$1 ausgewählte Elemente löschen? Diese Aktion kann nicht rückgängig gemacht werden.","¿Eliminar los $1 elementos seleccionados? Esta acción no se puede deshacer.","Eliminar os $1 itens selecionados? Esta ação é irreversível.","Eliminare i $1 elementi selezionati? Questa azione è irreversibile."]],
+        [new RegExp("^([^\\u4e00-\\u9fff]*)账号已删除，已切换到 (.+)$"), ["$1Account deleted. Switched to \"$2\"","$1アカウントを削除。「$2」に切替","$1계정 삭제됨. \"$2\"(으)로 전환","$1Аккаунт удалён. Переключено на \"$2\"","$1Compte supprimé. Basculé sur « $2 »","$1Konto gelöscht. Gewechselt zu \"$2\"","$1Cuenta eliminada. Cambiado a \"$2\"","$1Conta eliminada. Mudada para \"$2\"","$1Account eliminato. Passato a \"$2\""]],
+        [new RegExp("^已切换到 (.+)$"), ["Switched to \"$1\"","「$1」に切替","\"$1\"(으)로 전환","Переключено на \"$1\"","Basculé sur « $1 »","Gewechselt zu \"$1\"","Cambiado a \"$1\"","Mudado para \"$1\"","Passato a \"$1\""]],
+        [new RegExp("^([^\\u4e00-\\u9fff]*)下载失败（(.+)）$"), ["$1Download failed ($2)","$1ダウンロード失敗（$2）","$1다운로드 실패 ($2)","$1Ошибка загрузки ($2)","$1Échec du téléchargement ($2)","$1Download fehlgeschlagen ($2)","$1Error al descargar ($2)","$1Falha ao descarregar ($2)","$1Download non riuscito ($2)"]],
+        [new RegExp("^当前地址 “#(.+)” 不属于 SuChat 的页面。$"), ["The address \"#$1\" is not a SuChat page.","アドレス「#$1」はSuChatのページではありません。","주소 \"#$1\"은(는) SuChat 페이지가 아닙니다.","Адрес \"#$1\" не является страницей SuChat.","L'adresse « #$1 » n'est pas une page SuChat.","Die Adresse \"#$1\" ist keine SuChat-Seite.","La dirección \"#$1\" no es una página de SuChat.","O endereço \"#$1\" não é uma página do SuChat.","L'indirizzo \"#$1\" non è una pagina SuChat."]]
+    ];
+
+    /* ========================================================
+     *  翻译核心
+     * ====================================================== */
+    function coreSplit(s) {
+        var first = s.search(CN_RE);
+        if (first < 0) return null;
+        var last = -1;
+        for (var i = s.length - 1; i >= 0; i--) {
+            if (CN_RE.test(s.charAt(i))) { last = i; break; }
+        }
+        return {
+            prefix: s.slice(0, first),
+            core: s.slice(first, last + 1),
+            suffix: s.slice(last + 1)
+        };
+    }
+
+    function entryT(entry) {
+        if (typeof entry === 'string') return entry; // 兼容单语字符串
+        return entry[LANG_INDEX[_lang]];
+    }
+
+    function applyPatterns(s) {
+        for (var i = 0; i < PATTERNS.length; i++) {
+            if (PATTERNS[i][0].test(s)) return s.replace(PATTERNS[i][0], entryT(PATTERNS[i][1]));
+        }
+        return null;
+    }
+
+    function translateText(s) {
+        if (!s || _lang === 'zh' || !CN_RE.test(s)) return s;
+        // 1. 整句精确匹配
+        var hit = DICT[s];
+        if (hit) { var t = entryT(hit); if (t) return t; }
+        // 2. 变量插值 pattern（整句）
+        var p = applyPatterns(s);
+        if (p !== null) return p;
+        // 3. 拆分前后缀再匹配（处理 '✅ 亮色' / '—— 主题 ——' 等）
+        var c = coreSplit(s);
+        if (c) {
+            var hit2 = DICT[c.core];
+            if (hit2) { var t2 = entryT(hit2); if (t2) return c.prefix + t2 + c.suffix; }
+            var p2 = applyPatterns(c.core);
+            if (p2 !== null) return c.prefix + p2 + c.suffix;
+        }
+        return s;
+    }
+
+    // 用于 DOM 文本节点：保留首尾空白
+    function translateNodeText(s) {
+        if (!s || _lang === 'zh' || !CN_RE.test(s)) return s;
+        var m = s.match(/^(\s*)([\s\S]*?)(\s*)$/);
+        var t = translateText(m[2]);
+        if (t === m[2]) return s;
+        return m[1] + t + m[3];
+    }
+
+    /* ========================================================
+     *  DOM 扫描翻译（文本节点 + placeholder + title）
+     * ====================================================== */
+    var _origNodes = new Map();
+    var _origAttrs = new Map();
+
+    function scanDom(root) {
+        if (_lang === 'zh') return;
+        root = root || document.body;
+        if (!root) return;
+
+        // --- 文本节点 ---
+        try {
+            var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+                acceptNode: function (node) {
+                    var t = node.textContent;
+                    if (!t || !CN_RE.test(t)) return NodeFilter.FILTER_REJECT;
+                    if (_origNodes.has(node)) return NodeFilter.FILTER_REJECT;
+                    var p = node.parentElement;
+                    if (!p) return NodeFilter.FILTER_REJECT;
+                    var tag = p.tagName;
+                    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEXTAREA' ||
+                        tag === 'INPUT' || tag === 'NOSCRIPT') return NodeFilter.FILTER_REJECT;
+                    if (p.isContentEditable) return NodeFilter.FILTER_REJECT;
+                    if (p.closest && p.closest('.m-text, .mq-text, .qp-text')) return NodeFilter.FILTER_REJECT;
+                    if (p.closest && p.closest('#__i18n_lang_card__')) return NodeFilter.FILTER_REJECT;
+                    return NodeFilter.FILTER_ACCEPT;
+                }
+            });
+            var n;
+            while ((n = walker.nextNode())) {
+                var orig = n.textContent;
+                var t = translateNodeText(orig);
+                if (t !== orig) {
+                    _origNodes.set(n, orig);
+                    n.textContent = t;
+                }
+            }
+        } catch (e) {}
+
+        // --- placeholder / title 属性 ---
+        try {
+            var els = root.querySelectorAll ? root.querySelectorAll('[placeholder],[title]') : [];
+            for (var i = 0; i < els.length; i++) {
+                var el = els[i];
+                if (el.closest && el.closest('#__i18n_lang_card__')) continue;
+                var ph = el.getAttribute && el.getAttribute('placeholder');
+                if (ph && CN_RE.test(ph)) {
+                    el.setAttribute('placeholder', translateText(ph));
+                    var r1 = _origAttrs.get(el) || {};
+                    if (!r1.placeholder) { r1.placeholder = ph; _origAttrs.set(el, r1); }
+                }
+                var ti = el.getAttribute && el.getAttribute('title');
+                if (ti && CN_RE.test(ti)) {
+                    el.setAttribute('title', translateText(ti));
+                    var r2 = _origAttrs.get(el) || {};
+                    if (!r2.title) { r2.title = ti; _origAttrs.set(el, r2); }
+                }
+            }
+        } catch (e) {}
+
+        // --- document.title 兜底 ---
+        try {
+            if (CN_RE.test(document.title)) document.title = translateText(document.title);
+        } catch (e) {}
+    }
+
+    function restoreDom() {
+        _origNodes.forEach(function (original, node) {
+            try { if (node && node.parentNode) node.textContent = original; } catch (e) {}
+        });
+        _origNodes.clear();
+        _origAttrs.forEach(function (rec, el) {
+            try {
+                if (!el || !el.parentNode) return;
+                if (rec.placeholder) el.setAttribute('placeholder', rec.placeholder);
+                if (rec.title) el.setAttribute('title', rec.title);
+            } catch (e) {}
+        });
+        _origAttrs.clear();
+    }
+
+    /* ========================================================
+     *  语言选择卡片（个人主页「主题」卡片之后）
+     * ====================================================== */
+    var _langCard = null;
+
+    function buildLangCard() {
+        var card = document.createElement('div');
+        card.id = '__i18n_lang_card__';
+        card.className = 'pf-card';
+
+        var title = document.createElement('div');
+        title.style.cssText = 'font-size:13px;font-weight:600;margin-bottom:10px;color:var(--c-text,#333)';
+        title.textContent = '🌐 界面语言 / Language';
+
+        var row = document.createElement('div');
+        row.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px';
+
+        function btn(code, label) {
+            var b = document.createElement('button');
+            b.textContent = label;
+            b.setAttribute('data-lang', code);
+            b.style.cssText = [
+                'padding:7px 14px', 'border-radius:18px', 'font-size:13px', 'cursor:pointer',
+                'border:1px solid var(--c-border,rgba(0,0,0,0.12))', 'transition:all .15s', 'outline:none'
+            ].join(';');
+            b.addEventListener('click', function () { setLang(code); });
+            return b;
+        }
+
+        row.appendChild(btn('zh', '🇨🇳 中文'));
+        LANGS.forEach(function (l) { row.appendChild(btn(l.code, l.flag + ' ' + l.label)); });
+
+        card.appendChild(title);
+        card.appendChild(row);
+        return card;
+    }
+
+    function refreshLangCard() {
+        if (!_langCard) return;
+        var btns = _langCard.querySelectorAll('button[data-lang]');
+        for (var i = 0; i < btns.length; i++) {
+            var active = btns[i].getAttribute('data-lang') === _lang;
+            btns[i].style.background = active ? 'var(--c-accent,#5a6fff)' : 'var(--c-bg-page,#f5f7fa)';
+            btns[i].style.color = active ? '#fff' : 'var(--c-text,#333)';
+            btns[i].style.borderColor = active ? 'var(--c-accent,#5a6fff)' : 'var(--c-border,rgba(0,0,0,0.12))';
+            btns[i].style.fontWeight = active ? '600' : 'normal';
+        }
+    }
+
+    function injectLangCard() {
+        if (_langCard && _langCard.isConnected) return;
+        var anchor = document.getElementById('themeSwitch');
+        var anchorCard = anchor ? anchor.closest('.pf-card') : null;
+        if (!anchorCard) return;
+
+        if (!_langCard || !_langCard.isConnected) {
+            _langCard = buildLangCard();
+        }
+        if (anchorCard.nextSibling) {
+            anchorCard.parentNode.insertBefore(_langCard, anchorCard.nextSibling);
+        } else {
+            anchorCard.parentNode.appendChild(_langCard);
+        }
+        refreshLangCard();
+    }
+
+    function setLang(code) {
+        if (code === _lang) return;
+        _lang = code;
+        try { api.storage.set(STORE_KEY, code); } catch (e) {}
+        refreshLangCard();
+        // 任意语言切换都先还原原始中文再重扫：
+        // 外语之间切换（如 English → 日本語）时页面上已无中文，
+        // 扫描翻译只认中文，不还原就会一直停留在旧语言
+        restoreDom();
+        scanDom();
+        var name = code === 'zh' ? '中文' : (LANGS.filter(function (l) { return l.code === code; })[0] || {}).label || code;
+        api.toast('🌐 ' + (code === 'zh' ? '界面语言：中文' : 'Language: ' + name));
+    }
+
+    /* ========================================================
+     *  1. 注册动态文本过滤器（toast / 会话列表 / 请求列表等宿主 _tf 出口）
+     * ====================================================== */
+    api.ui.registerTextFilter(function (text) {
+        return translateText(text);
+    });
+
+    /* ========================================================
+     *  2. 初始扫描 + MutationObserver 监听（150ms 防抖）
+     * ====================================================== */
+    var _observer = null;
+    var _debounceTimer = null;
+    var _intervalTimer = null;
+
+    function scheduleScan() {
+        if (_debounceTimer) clearTimeout(_debounceTimer);
+        _debounceTimer = setTimeout(function () {
+            injectLangCard();
+            scanDom();
+        }, 150);
+    }
+
+    function startObserver() {
+        if (_observer || !document.body) return;
+        _observer = new MutationObserver(function (mutations) {
+            for (var i = 0; i < mutations.length; i++) {
+                var m = mutations[i];
+                if ((m.type === 'childList' && m.addedNodes.length > 0) ||
+                    (m.type === 'attributes' && (m.attributeName === 'placeholder' || m.attributeName === 'title'))) {
+                    scheduleScan();
+                    return;
+                }
+            }
+        });
+        _observer.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['placeholder', 'title']
+        });
+    }
+
+    function boot() {
+        // 读取持久化的语言选择
+        try {
+            var saved = api.storage.get(STORE_KEY);
+            if (saved && (saved === 'zh' || LANG_INDEX[saved] !== undefined)) _lang = saved;
+        } catch (e) {}
+
+        injectLangCard();
+        scanDom();
+        startObserver();
+
+        if (_lang !== 'zh') {
+            var l = LANGS.filter(function (x) { return x.code === _lang; })[0];
+            api.toast('🌐 ' + (l ? l.flag + ' ' + l.label : _lang));
+        }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', boot);
+    } else {
+        boot();
+    }
+
+    /* ========================================================
+     *  3. 低频兜底轮询（4s）：惰性清理失效引用 + 补扫漏网文本
+     * ====================================================== */
+    _intervalTimer = setInterval(function () {
+        if (_origNodes.size > 0) {
+            var dead = [];
+            _origNodes.forEach(function (_, node) {
+                if (!node || !node.isConnected) dead.push(node);
+            });
+            for (var i = 0; i < dead.length; i++) _origNodes.delete(dead[i]);
+        }
+        if (_origAttrs.size > 0) {
+            var deadEls = [];
+            _origAttrs.forEach(function (_, el) {
+                if (!el || !el.isConnected) deadEls.push(el);
+            });
+            for (var j = 0; j < deadEls.length; j++) _origAttrs.delete(deadEls[j]);
+        }
+        injectLangCard();
+        scanDom();
+    }, 4000);
+
+    /* ========================================================
+     *  4. 卸载清理（完整恢复中文）
+     * ====================================================== */
+    api.onUnload(function () {
+        if (_observer) { try { _observer.disconnect(); } catch (e) {} _observer = null; }
+        if (_debounceTimer) { clearTimeout(_debounceTimer); _debounceTimer = null; }
+        if (_intervalTimer) { clearInterval(_intervalTimer); _intervalTimer = null; }
+        restoreDom();
+        if (_langCard) { try { _langCard.remove(); } catch (e) {} _langCard = null; }
+        api.toast('🌐 已恢复中文界面');
+    });
+
+})(typeof SuChatPlugin !== 'undefined' && SuChatPlugin ? SuChatPlugin : (typeof window !== 'undefined' && window.SuChatPlugin));
