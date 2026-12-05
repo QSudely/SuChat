@@ -10521,6 +10521,130 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 }
             }
 
+            // 读取插入后的媒体库记录：真实文件名/相对路径/是否仍隐藏
+            function _readMediaRow(resolver, uri) {
+                var cur = null;
+                try {
+                    cur = resolver.query(uri, null, null, null, null);
+                    if (!cur) return null;
+                    plus.android.importClass(cur);
+                    if (typeof cur.moveToFirst !== 'function' || !cur.moveToFirst()) return null;
+                    var row = { displayName: '', relativePath: '', data: '', pending: -1, size: -1 };
+                    var i = cur.getColumnIndex('_display_name');
+                    if (i >= 0) row.displayName = String(cur.getString(i) || '');
+                    i = cur.getColumnIndex('relative_path');
+                    if (i >= 0) row.relativePath = String(cur.getString(i) || '');
+                    i = cur.getColumnIndex('_data');
+                    if (i >= 0) row.data = String(cur.getString(i) || '');
+                    i = cur.getColumnIndex('is_pending');
+                    if (i >= 0) row.pending = cur.getInt(i);
+                    i = cur.getColumnIndex('_size');
+                    if (i >= 0) row.size = cur.getLong(i);
+                    return row;
+                } catch (e) {
+                    dlLog('mediastore', '读取媒体库记录失败：' + normalizeNativeError(e));
+                    return null;
+                } finally {
+                    if (cur) { try { cur.close(); } catch (ignore) {} }
+                }
+            }
+            // 删除同名但实际文件已不存在的失效记录。否则 MediaStore 认为重名，
+            // 第二次保存会被自动改名成 name (1).txt，用户按原名找不到文件。
+            function _cleanupStaleMediaRows(resolver, Uri, name) {
+                var cur = null;
+                var removed = 0;
+                var base = Uri.parse('content://media/external/downloads');
+                try {
+                    try {
+                        cur = resolver.query(base, null, "relative_path LIKE 'Download/SuChat%'", null, null);
+                    } catch (e0) {
+                        dlLog('mediastore', '按目录查询媒体库失败，改为全量查询：' + normalizeNativeError(e0));
+                        cur = null;
+                    }
+                    if (!cur) cur = resolver.query(base, null, null, null, null);
+                    if (!cur) return 0;
+                    plus.android.importClass(cur);
+                    if (typeof cur.moveToFirst !== 'function' || !cur.moveToFirst()) return 0;
+                    var idIdx = cur.getColumnIndex('_id');
+                    var nameIdx = cur.getColumnIndex('_display_name');
+                    var pendIdx = cur.getColumnIndex('is_pending');
+                    var relIdx = cur.getColumnIndex('relative_path');
+                    if (idIdx < 0 || nameIdx < 0) return 0;
+                    do {
+                        if (relIdx >= 0) {
+                            var rel = String(cur.getString(relIdx) || '').replace(/\\/g, '/');
+                            if (rel.indexOf('Download/SuChat') !== 0) continue;
+                        }
+                        var dn = String(cur.getString(nameIdx) || '');
+                        if (dn !== name) continue;
+                        var pending = (pendIdx >= 0) ? cur.getInt(pendIdx) : 0;
+                        var id = cur.getLong(idIdx);
+                        var itemUri = Uri.parse('content://media/external/downloads/' + id);
+                        var pfd = null;
+                        var alive = false;
+                        try {
+                            pfd = resolver.openFileDescriptor(itemUri, 'r');
+                            if (pfd) {
+                                plus.android.importClass(pfd);
+                                var sz = pfd.getStatSize();
+                                alive = (typeof sz === 'number' && sz > 0);
+                            }
+                        } catch (e) { alive = false; }
+                        finally { if (pfd) { try { pfd.close(); } catch (ignore) {} } }
+                        if (!alive || pending === 1) {
+                            try {
+                                resolver.delete(itemUri, null, null);
+                                removed++;
+                                dlLog('mediastore', '已清理失效媒体库记录 id=' + id + '（' + dn + '，is_pending=' + pending + '）');
+                            } catch (e2) {
+                                dlLog('mediastore', '清理失效记录失败 id=' + id + '：' + normalizeNativeError(e2));
+                            }
+                        }
+                    } while (cur.moveToNext());
+                } catch (e3) {
+                    dlLog('mediastore', '查询失效媒体库记录失败（忽略）：' + normalizeNativeError(e3));
+                } finally {
+                    if (cur) { try { cur.close(); } catch (ignore) {} }
+                }
+                return removed;
+            }
+            function _publicDownloadRoot() {
+                try {
+                    var Environment = plus.android.importClass('android.os.Environment');
+                    var dir = Environment.getExternalStorageDirectory();
+                    plus.android.importClass(dir);
+                    var p = dir.getAbsolutePath();
+                    if (p) return String(p);
+                } catch (e) {}
+                return '/storage/emulated/0';
+            }
+            // 直接写系统公共 Download/SuChat（Android 10 依赖 manifest 的 requestLegacyExternalStorage）
+            function writePublicDownloadsDirect(bin, norm, name) {
+                return ensureLegacyWritePermission().then(function (ok) {
+                    if (!ok) throw new Error('未授予存储权限');
+                    var File = plus.android.importClass('java.io.File');
+                    var FileOutputStream = plus.android.importClass('java.io.FileOutputStream');
+                    var dir = new File(_publicDownloadRoot() + '/Download/SuChat');
+                    plus.android.importClass(dir);
+                    if (!dir.exists() && !dir.mkdirs()) throw new Error('无法创建目录：' + dir.getAbsolutePath());
+                    var target = new File(dir, name);
+                    plus.android.importClass(target);
+                    var fos = new FileOutputStream(target);
+                    try {
+                        writeBinaryToOutputStream(fos, bin, norm);
+                    } catch (e) {
+                        try { fos.close(); } catch (ignore) {}
+                        throw e;
+                    }
+                    var len = target.length();
+                    var abs = target.getAbsolutePath();
+                    dlLog('mediastore', '直接写入公共目录：' + abs + '，落盘=' + len + 'B，期望=' + bin.length + 'B');
+                    if (!target.exists()) throw new Error('写入后文件不存在：' + abs);
+                    if (len !== bin.length) throw new Error('实际写入 ' + len + ' 字节，应为 ' + bin.length + ' 字节');
+                    return { path: 'Download/SuChat/' + name, fullPath: abs };
+                });
+            }
+
             // Android 10+ 通过 MediaStore 写入公共 Download/SuChat（分区存储下无需存储权限）
             function saveBase64ToPublicDownloads(b64, name, mime) {
                 return new Promise(function (resolve, reject) {
@@ -10549,6 +10673,11 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                             });
                             if (missing.length) throw new Error('ContentResolver 未桥接，缺少：' + missing.join('/'));
                             dlLog('mediastore', 'ContentResolver 就绪，insert/openOutputStream/update/delete 均已桥接');
+
+                            // 同名文件被删除后，媒体库可能残留记录；不清理会让新文件被自动改名成 name (1).txt
+                            stage = '清理旧记录';
+                            var removed = _cleanupStaleMediaRows(resolver, Uri, name);
+                            if (removed) dlLog('mediastore', '已清理 ' + removed + ' 条失效记录');
 
                             var uri = null, out = null;
                             try {
@@ -10582,7 +10711,12 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                 plus.android.importClass(done);
                                 if (typeof done.put !== 'function') throw new Error('ContentValues.put 未桥接');
                                 done.put('is_pending', 0);
-                                resolver.update(uri, done, null, null);
+                                var updated = resolver.update(uri, done, null, null);
+                                var updatedNum = Number(updated);
+                                var publishConfirmed = isFinite(updatedNum) && updatedNum > 0;
+                                if (isFinite(updatedNum) && updatedNum <= 0) {
+                                    throw new Error('发布失败：update 返回 ' + updated + '，文件仍处于隐藏状态');
+                                }
 
                                 // 写入结果校验：个别机型 Java IO 桥接会“静默写 0 字节”，
                                 // 按真实落盘大小核对；不一致重写一次，仍不一致就报错并删除半成品。
@@ -10609,14 +10743,39 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                 } else {
                                     console.log('[download] 写入完成：' + name + ' ' + expected + 'B');
                                 }
-                                resolve();
+                                // 二次确认：记录已发布（is_pending=0），并取回真实文件名。
+                                // 只有确认后才能提示成功，避免“提示已保存但目录里没有文件”。
+                                stage = '确认发布结果';
+                                var row = _readMediaRow(resolver, uri);
+                                var pendingNum = row ? Number(row.pending) : NaN;
+                                if (isFinite(pendingNum) && pendingNum > 0) {
+                                    throw new Error('发布失败：is_pending=' + row.pending + '，文件仍处于隐藏状态');
+                                }
+                                if (isFinite(pendingNum) && pendingNum === 0) publishConfirmed = true;
+                                // update 没返回有效行数、又读不到 is_pending 时，不能断定文件可见
+                                if (!publishConfirmed) {
+                                    throw new Error('无法确认文件已发布（update 未返回有效行数，且读取不到 is_pending）');
+                                }
+                                var actualName = (row && row.displayName) ? row.displayName : name;
+                                if (actualName !== name) dlLog('mediastore', '媒体库将文件改名为：' + actualName);
+                                var publicPath = ((row && row.relativePath) || 'Download/SuChat').replace(/^\/+|\/+$/g, '') + '/' + actualName;
+                                dlLog('mediastore', '已发布：' + publicPath + '，大小=' + expected + 'B');
+                                resolve({ path: publicPath, displayName: actualName, renamed: actualName !== name });
                                 return;
                             } catch (e) {
                                 // 失败时清理半成品，避免留下 is_pending=1 的隐藏文件
                                 dlLog('mediastore', '失败于「' + stage + '」：' + normalizeNativeError(e) + '（已清理半成品）');
                                 if (out) { try { out.close(); } catch (ignore) {} }
                                 if (uri) { try { resolver.delete(uri, null, null); } catch (ignore) {} }
-                                reject(new Error(stage + '失败：' + normalizeNativeError(e)));
+                                // MediaStore 在部分机型/重复下载时会失败，改试直接写公共目录
+                                dlLog('mediastore', '媒体库通道失败，改试直接写入 Download/SuChat');
+                                writePublicDownloadsDirect(bin, norm, name).then(function (r) {
+                                    dlLog('mediastore', '直接写入公共目录成功：' + r.fullPath);
+                                    resolve(r);
+                                }).catch(function (e2) {
+                                    reject(new Error('媒体库失败（' + stage + '）：' + normalizeNativeError(e)
+                                        + '；直接写入公共目录失败：' + normalizeNativeError(e2)));
+                                });
                                 return;
                             }
                         }
@@ -10624,37 +10783,25 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         // Android 9 及以下：直接写入公共目录（需要 WRITE_EXTERNAL_STORAGE 运行时权限）
                         stage = '写入公共下载目录';
                         dlLog('mediastore', 'Android ' + version + ' 走旧版公共目录写入');
-                        ensureLegacyWritePermission().then(function (ok) {
-                            if (!ok) {
-                                dlLog('mediastore', '未授予存储权限，旧版路径放弃');
-                                reject(new Error('写入公共下载目录失败：未授予存储权限')); return;
-                            }
-                            try {
-                                var File = plus.android.importClass('java.io.File');
-                                var FileOutputStream = plus.android.importClass('java.io.FileOutputStream');
-                                var dir = new File('/storage/emulated/0/Download/SuChat');
-                                if (!dir.exists()) dir.mkdirs();
-                                var fos = new FileOutputStream(new File(dir, name));
-                                var usedWriter3 = writeBinaryToOutputStream(fos, bin, norm);
-                                // 同样按落盘大小校验，避免 0 字节“成功”
-                                var fobj = new File(dir, name);
-                                plus.android.importClass(fobj);
-                                var len = (typeof fobj.length === 'function') ? fobj.length() : -1;
-                                dlLog('mediastore', '旧版路径：方式=' + usedWriter3 + '，落盘大小=' + len + 'B，期望=' + bin.length + 'B');
-                                if (typeof len !== 'number' || len < 0) {
-                                    throw new Error('无法读取落盘大小，无法确认写入成功');
-                                }
-                                if (len !== bin.length) {
-                                    throw new Error('实际写入 ' + len + ' 字节，应为 ' + bin.length + ' 字节');
-                                }
-                                resolve();
-                            } catch (e) {
-                                dlLog('mediastore', '旧版路径失败：' + normalizeNativeError(e));
-                                reject(new Error('写入公共下载目录失败：' + normalizeNativeError(e)));
-                            }
+                        writePublicDownloadsDirect(bin, norm, name).then(function (r) {
+                            resolve(r);
+                        }).catch(function (e) {
+                            dlLog('mediastore', '旧版路径失败：' + normalizeNativeError(e));
+                            reject(new Error('写入公共下载目录失败：' + normalizeNativeError(e)));
                         });
                     } catch (e) {
                         dlLog('mediastore', '准备阶段失败于「' + stage + '」：' + normalizeNativeError(e));
+                        // 媒体库初始化失败（例如 Uri/ContentResolver 异常）时，仍尝试直接写公共目录
+                        if (version >= 10 && bin && norm) {
+                            writePublicDownloadsDirect(bin, norm, name).then(function (r) {
+                                dlLog('mediastore', '准备阶段失败后直接写入公共目录成功：' + r.fullPath);
+                                resolve(r);
+                            }).catch(function (e2) {
+                                reject(new Error(stage + '失败：' + normalizeNativeError(e)
+                                    + '；直接写入公共目录失败：' + normalizeNativeError(e2)));
+                            });
+                            return;
+                        }
                         reject(new Error(stage + '失败：' + normalizeNativeError(e)));
                     }
                 });
@@ -11302,11 +11449,11 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     _diagBin = decoded.bin;
                     dlLog('orchestrator', '开始保存：' + name + '，期望 ' + expected + 'B，mime=' + mime);
                     return _tryDownloadPath('mediastore', function () {
-                        return saveBase64ToPublicDownloads(data.b64, name, mime).then(function () {
-                            return { path: 'Download/SuChat/' + name, isPublic: true };
+                        return saveBase64ToPublicDownloads(data.b64, name, mime).then(function (r) {
+                            return { path: r.path, displayName: r.displayName, renamed: r.renamed, isPublic: true };
                         });
                     }).then(function (r1) {
-                        if (r1) return { via: 'mediastore', path: r1.path, isPublic: true };
+                        if (r1) return { via: 'mediastore', path: r1.path, displayName: r1.displayName, renamed: r1.renamed, isPublic: true };
                         return _tryDownloadPath('plusio', function () {
                             return plusIoWriteFile(decoded, name, mime, expected);
                         }).then(function (r2) {
@@ -11342,14 +11489,21 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     });
                 }).then(function (res) {
                     if (!res) throw new Error('所有写入方式均失败');
-                    if (res.via === 'mediastore' || res.via === 'plusio') {
-                        showToast(okText || ('✅ 已保存到 Download/SuChat/' + name));
+                    if (res.via === 'mediastore') {
+                        if (res.renamed) {
+                            showToast('✅ 已保存：Download/SuChat/' + (res.displayName || name) + '（同名文件已存在，系统自动改名）');
+                        } else {
+                            showToast(okText || ('✅ 已保存到 Download/SuChat/' + name));
+                        }
+                    } else if (res.privateOnly) {
+                        showToast('⚠️ 已写入应用私有目录：' + res.path + '（未能在公共目录保存）');
+                    } else if (res.via === 'plusio') {
+                        // plus.io 的 PUBLIC_DOWNLOADS 是应用专属目录，不是系统 Download 目录，按真实路径提示
+                        showToast('✅ 已保存到应用下载目录：' + (res.path || name));
                     } else if (res.via === 'downloader') {
                         showToast('✅ 已下载：' + (res.path || name));
                     } else if (res.via === 'share') {
                         showToast('✅ 已交给系统保存，请在系统面板中选择位置');
-                    } else if (res.privateOnly) {
-                        showToast('⚠️ 已写入应用私有目录：' + res.path + '（未能在公共目录保存）');
                     } else {
                         showToast(okText || ('✅ 已保存：' + name));
                     }
