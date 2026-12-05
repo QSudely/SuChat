@@ -5594,6 +5594,11 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 if (typeof onLoaded === 'function') {
                     try { onLoaded(); } catch (e) { console.warn('[loadDataFromIDB] onLoaded error:', e); }
                 }
+                // 旧数据迁移：把历史消息里内联的 base64 附件补写进 IDB，成功后从主数据剥离。
+                // 延迟执行，避免和首屏渲染抢主线程；无待迁移数据时函数会直接返回。
+                setTimeout(() => {
+                    try { migrateLegacyFileData(); } catch (e) { console.warn('[migrate] 启动迁移失败:', e); }
+                }, 1200);
             }
 
             // Blob → dataURL
@@ -5661,18 +5666,57 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 } catch (e) { return 0; }
             }
 
-            // 估算已用总大小 + 显示进度条（IDB 无直接 quota API，用 1GB 作为参考总量）
+            // 申请持久化存储（每次启动一次）：避免系统在磁盘紧张时清理 IndexedDB
+            let _persistRequested = false;
+            function requestPersistentStorage() {
+                if (_persistRequested) return;
+                _persistRequested = true;
+                try {
+                    if (!navigator.storage || typeof navigator.storage.persist !== 'function') {
+                        console.log('[storage] 当前 WebView 不支持 navigator.storage.persist');
+                        return;
+                    }
+                    const check = (typeof navigator.storage.persisted === 'function')
+                        ? navigator.storage.persisted().catch(() => false)
+                        : Promise.resolve(false);
+                    check.then(already => {
+                        if (already) { console.log('[storage] 已处于持久化状态'); return; }
+                        return navigator.storage.persist().then(granted => {
+                            console.log('[storage] persist 申请结果：' + granted);
+                        });
+                    }).catch(e => console.warn('[storage] persist 申请异常:', e));
+                } catch (e) { console.warn('[storage] persist 调用失败:', e); }
+            }
+
+            // 已用/配额：优先用 navigator.storage.estimate() 的真实值；
+            // 老 WebView 不支持时回退到“localStorage + IDB 估算 / 参考值”。
             async function updateStorageUsage() {
                 const textEl = document.getElementById('storageSizeText');
                 const barEl = document.getElementById('storageBarFill');
-                const lsSize = calcLocalStorageSize();
-                const idbSize = await calcIDBSize();
-                const total = lsSize + idbSize;
-                // 参考上限：500MB（足够大量图片/视频）。进度条仅作直观参考
-                const QUOTA = 500 * 1024 * 1024;
-                if (textEl) textEl.textContent = formatBytes(total) + ' / ~500MB';
+                let total = 0, quota = 0, real = false;
+                try {
+                    if (navigator.storage && typeof navigator.storage.estimate === 'function') {
+                        const est = await navigator.storage.estimate();
+                        if (est && typeof est.usage === 'number' && est.usage >= 0) {
+                            total = est.usage;
+                            quota = (typeof est.quota === 'number' && est.quota > 0) ? est.quota : 0;
+                            real = true;
+                        }
+                    }
+                } catch (e) { real = false; }
+                if (!real) {
+                    const lsSize = calcLocalStorageSize();
+                    const idbSize = await calcIDBSize();
+                    total = lsSize + idbSize;
+                    quota = 500 * 1024 * 1024; // 无法获取真实配额时的参考值
+                }
+                if (textEl) {
+                    textEl.textContent = (real && quota > 0)
+                        ? (formatBytes(total) + ' / ' + formatBytes(quota))
+                        : (formatBytes(total) + ' / ~500MB（参考）');
+                }
                 if (barEl) {
-                    const pct = Math.max(0, Math.min(100, (total / QUOTA) * 100));
+                    const pct = quota > 0 ? Math.max(0, Math.min(100, (total / quota) * 100)) : 0;
                     barEl.style.width = pct.toFixed(1) + '%';
                 }
                 return total;
@@ -8004,7 +8048,8 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
             }
 
             // 保存：接收 base64 字符串或 Blob，统一转 Blob 写 IDB（同步接口，内部异步写入）
-            // 返回 true 表示已入队写入（不代表一定成功，写入失败会 console.warn）
+            // 返回 Promise<boolean>（true=已写入 IDB；false=无需写入或写入失败）
+            // 调用方可等待它来确认“附件真的落盘了”，再决定是否从主数据剥离 base64
             function saveFileDataItem(sid, msgTime, fileData, mime) {
                 if (!fileData) return false;
                 if (!sid || !msgTime) return false;
@@ -8017,14 +8062,15 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 }
                 if (!blob) return false;
                 const key = accountKey(sid + ':' + msgTime);
-                idbPut(key, blob, { time: msgTime, size: blob.size, type: blob.type }).then(() => {
+                return idbPut(key, blob, { time: msgTime, size: blob.size, type: blob.type }).then(() => {
                     // 写入成功后顺手清理 localStorage 中的同名旧 key（迁移）
                     try { localStorage.removeItem(accountKey(FILE_DATA_KEY) + ':' + sid + ':' + msgTime); } catch (e) {}
+                    return true;
                 }).catch((e) => {
                     // 不再做 LRU 淘汰，失败就报错（空间不够时由用户在文件管理中手动清理）
                     console.warn('[saveFileDataItem] IDB 写入失败（请在文件管理中清理空间）:', e);
+                    return false;
                 });
-                return true;
             }
 
             // 删除单个文件的 fileData（IDB + localStorage 兼容旧 key）
@@ -8069,7 +8115,56 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 } catch (e) {}
             }
 
-            // saveData 防抖：300ms 内的多次调用合并为一次，避免每条消息都同步写 localStorage
+            // ===== 旧数据迁移：历史消息中内联的 base64 附件 → IDB files store =====
+            // 幂等 + 可恢复：
+            //   · 只有 idbPut 成功才标记 _fileStored，后续 saveData 才会把 base64 从主数据剥离；
+            //   · 迁移过程中每 5 个落一次盘，记录已剥离进度；
+            //   · 若中途被系统杀掉，未处理的消息仍带着 fileData，下次启动继续，不会丢附件。
+            let _fileDataMigrationRunning = false;
+            function migrateLegacyFileData() {
+                if (_fileDataMigrationRunning) return;
+                const tasks = [];
+                for (let sid in sessions) {
+                    const msgs = sessions[sid].messages || [];
+                    for (let m of msgs) {
+                        if (m.fileData && m.file && typeof m.time !== 'undefined' && !m._fileStored) {
+                            tasks.push({ sid: sid, m: m });
+                        }
+                    }
+                }
+                if (!tasks.length) return;
+                _fileDataMigrationRunning = true;
+                console.log('[migrate] 待整理附件消息：' + tasks.length);
+                showToast('正在整理附件存储（共 ' + tasks.length + ' 个），请稍候…');
+                let done = 0, okCount = 0;
+                const step = () => {
+                    if (done >= tasks.length) {
+                        _fileDataMigrationRunning = false;
+                        try { saveData({ immediate: true }); } catch (e) {}
+                        showToast('附件整理完成（' + okCount + '/' + tasks.length + '）');
+                        console.log('[migrate] 完成：成功 ' + okCount + '/' + tasks.length);
+                        return;
+                    }
+                    const item = tasks[done];
+                    const p = saveFileDataItem(item.sid, item.m.time, item.m.fileData, item.m.file && item.m.file.type);
+                    const next = (ok) => {
+                        if (ok) {
+                            item.m._fileStored = true;
+                            item.m._fileSaved = true;
+                            okCount++;
+                        }
+                        done++;
+                        // 每 5 个落一次盘（防抖保存），确保“已剥离”的进度可恢复
+                        if (done % 5 === 0) { try { saveData(); } catch (e) {} }
+                        setTimeout(step, 30);
+                    };
+                    if (p && typeof p.then === 'function') p.then(next).catch(() => next(false));
+                    else next(false);
+                };
+                step();
+            }
+
+
             let _saveDataTimer = null;
             let _saveDataImmediate = false; // 标记是否需要立即写入（如删除好友等关键操作）
             let _coldBackupScheduled = false;
@@ -8093,10 +8188,21 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 for (let sid in sessions) {
                     const msgs = sessions[sid].messages || [];
                     for (let m of msgs) {
-                        // 跳过已标记为已持久化的消息，避免每次 saveData 都遍历全部消息
+                        // 跳过已确认落盘的消息，避免每次 saveData 都遍历全部消息
                         if (m.fileData && typeof m.time !== 'undefined' && !m._fileSaved) {
-                            saveFileDataItem(sid, m.time, m.fileData, m.file && m.file.type);
-                            m._fileSaved = true; // 标记已存，下次不再重复写
+                            m._fileSaved = true; // 先标记，避免同一轮重复入队
+                            const p = saveFileDataItem(sid, m.time, m.fileData, m.file && m.file.type);
+                            if (p && typeof p.then === 'function') {
+                                p.then(ok => {
+                                    if (ok) {
+                                        m._fileStored = true;
+                                        // 落盘成功后补一次保存，让主数据尽快剥离这份 base64（防抖合并，不会频繁写盘）
+                                        if (!_fileDataMigrationRunning) { try { saveData(); } catch (e) {} }
+                                    } else {
+                                        m._fileSaved = false; // 失败允许下次重试，宁可多写一次也不丢附件
+                                    }
+                                });
+                            }
                         }
                     }
                 }
@@ -8117,8 +8223,44 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     slimStickers.push({ id: stk.id, name: stk.name, isGif: !!stk.isGif, type: stk.type });
                 }
                 // 3) 主数据：IDB meta store（主） + localStorage（冷备份）
+                //    写入前统一剥掉消息里内联的附件 base64（fileData），只留 file 元信息 + _hasFileData 标记；
+                //    keepUnstored=true（主数据）：尚未确认落盘的附件保留 base64，宁可暂时占空间也不丢数据；
+                //    keepUnstored=false（冷备份）：无条件剥离，避免顶爆 localStorage 5MB 配额。
+                const _buildSlimSessions = (keepUnstored) => {
+                    const out = {};
+                    for (let sid in sessions) {
+                        const s = sessions[sid];
+                        const msgs = s.messages || [];
+                        let needCopy = false;
+                        for (let i = 0; i < msgs.length; i++) {
+                            const mm = msgs[i];
+                            if (mm && (mm.fileData || mm._fileSaved || mm._fileStored)) { needCopy = true; break; }
+                        }
+                        if (!needCopy) { out[sid] = s; continue; } // 没有附件消息：直接复用，不做任何复制
+                        const slimMsgs = new Array(msgs.length);
+                        for (let i = 0; i < msgs.length; i++) {
+                            const m = msgs[i];
+                            if (!m || (!m.fileData && !m._fileSaved && !m._fileStored)) {
+                                slimMsgs[i] = m; // 普通消息复用原对象，避免全量深拷贝
+                                continue;
+                            }
+                            const copy = Object.assign({}, m);
+                            if (copy.fileData) {
+                                if (m._fileStored || !keepUnstored) {
+                                    delete copy.fileData;
+                                    copy._hasFileData = true;
+                                }
+                            }
+                            delete copy._fileSaved;  // 运行态标记不持久化
+                            delete copy._fileStored; // 运行态标记不持久化
+                            slimMsgs[i] = copy;
+                        }
+                        out[sid] = Object.assign({}, s, { messages: slimMsgs });
+                    }
+                    return out;
+                };
                 const data = {
-                    sessions,
+                    sessions: _buildSlimSessions(true),
                     friends,
                     friendRequests,
                     sentRequests,
@@ -8135,18 +8277,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 //     IDB 主数据已在下面立即写入，冷备份晚一点不影响数据安全，因此下沉到空闲时段。
                 const _doColdBackup = () => {
                 try {
-                    const slimSessions = {};
-                    for (let sid in sessions) {
-                        const s = sessions[sid];
-                        const slimMsgs = (s.messages || []).map(m => {
-                            const copy = Object.assign({}, m);
-                            delete copy.fileData;
-                            delete copy._fileSaved; // 不持久化标记
-                            return copy;
-                        });
-                        slimSessions[sid] = Object.assign({}, s, { messages: slimMsgs });
-                    }
-                    const slimData = Object.assign({}, data, { sessions: slimSessions });
+                    const slimData = Object.assign({}, data, { sessions: _buildSlimSessions(false) });
                     // 插件代码可能很大，localStorage 冷备份时剥离 code 字段（IDB 已存完整数据）
                     if (Array.isArray(slimData.plugins)) {
                         slimData.plugins = slimData.plugins.map(p => {
@@ -9212,6 +9343,19 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                             const url = URL.createObjectURL(rec.blob);
                             if (!window._fileBlobs) window._fileBlobs = {};
                             window._fileBlobs[item.fileId] = url;
+                            // 主数据里已剥离 base64：标记已落盘；
+                            // 表情包“添加到下栏”需要 base64，异步补回内存（仅表情，避免大文件转 dataURL）
+                            try {
+                                const _s = sessions[item.sid];
+                                const _msg = (_s && _s.messages) ? _s.messages.find(mm => mm && mm.time === item.msgTime && mm.file) : null;
+                                if (_msg) {
+                                    _msg._fileStored = true;
+                                    _msg._fileSaved = true;
+                                    if (item.isSticker && !_msg.fileData) {
+                                        _blobToDataURL(rec.blob).then(d => { if (d) _msg.fileData = d; }).catch(() => {});
+                                    }
+                                }
+                            } catch (e) {}
                             // 找到对应 msg 元素内的 img/video（按 data-msgid 精确定位）
                             const msgEl = chatMessages.querySelector(`.msg[data-msgid="${item.msgId}"]`);
                             if (!msgEl) return;
@@ -16172,7 +16316,8 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
 
             // 绑定文件管理页面事件（只绑定一次）
             _initFileMgrEvents();
-            // 个人主页首次异步计算存储进度
+            // 个人主页首次异步计算存储进度（并申请持久化存储，避免被系统清理）
+            requestPersistentStorage();
             updateStorageUsage().catch(() => {});
 
             // 首屏渲染后，异步从 IDB 加载最新数据并刷新 UI
