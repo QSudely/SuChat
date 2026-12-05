@@ -1989,6 +1989,11 @@
             background: var(--c-bg-card);
             backdrop-filter: blur(12px);
             min-height: 50px;
+            /* 页眉固定在设置页顶部：设置页是滚动容器（overflow-y:auto），
+               用 sticky 让页眉只在自己这一屏停住，内容（资料卡 + 列表）照常滚动 */
+            position: sticky;
+            top: 0;
+            z-index: 3;
         }
         .csp-back {
             background: none;
@@ -5357,6 +5362,8 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
             let recordStartTime = 0;
             let recordTimerInterval = null;
             let recordCancel = false;
+            // 本次录音通知的会话（停止时用它发 speaking:false，即使 currentChatId 已被清空也能发对目标）
+            let recordTargetId = null;
 
             // DOM
             const pageSessions = document.getElementById('pageSessions');
@@ -9984,6 +9991,22 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 return true;
             }
 
+            // ===== 下载/保存可观测性 =====
+            // 所有保存路径统一打日志，真机排查时在控制台过滤 [download] 即可区分走了哪条路径。
+            // 也可执行 __suDumpDownloadLogs() 直接拿到最近的日志文本（方便用户回传）。
+            var _suDlLogs = (window.__suDownloadLogs = window.__suDownloadLogs || []);
+            function dlLog(tag, msg) {
+                var line = '[download][' + tag + '] ' + msg;
+                try {
+                    _suDlLogs.push(new Date().toISOString().slice(11, 23) + ' ' + line);
+                    if (_suDlLogs.length > 200) _suDlLogs.shift();
+                    console.log(line);
+                } catch (e) {}
+            }
+            window.__suDumpDownloadLogs = function () {
+                try { return _suDlLogs.join('\n'); } catch (e) { return ''; }
+            };
+
             function blobToBase64(blob) {
                 return new Promise(function (resolve, reject) {
                     var r = new FileReader();
@@ -10106,15 +10129,22 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     plus.android.importClass(writer);
                     if (typeof writer.write !== 'function') throw new Error('写入器未桥接');
                     started = true;
+                    var chunks = 0;
                     for (var i = 0; i < bin.length; i += CHUNK) {
                         writer.write(bin.slice(i, i + CHUNK));
+                        chunks++;
                     }
                     writer.flush();
                     writer.close(); // 同时关闭底层输出流
-                    return;
+                    dlLog('write', 'OutputStreamWriter 成功：' + chunks + ' 块 / ' + bin.length + ' 字符');
+                    return 'OutputStreamWriter';
                 } catch (e) {
                     // 已经写入了一部分就不能换第二种方式重写（会叠内容），直接报错交给上层清理
-                    if (started) throw new Error('写入字节失败（' + normalizeNativeError(e) + '）');
+                    if (started) {
+                        dlLog('write', 'OutputStreamWriter 写入中断：' + normalizeNativeError(e));
+                        throw new Error('写入字节失败（' + normalizeNativeError(e) + '）');
+                    }
+                    dlLog('write', 'OutputStreamWriter 不可用：' + normalizeNativeError(e));
                 }
                 // 兜底 1：String.getBytes(ISO-8859-1) → out.write(byte[])
                 var bytesWritten = false;
@@ -10131,7 +10161,11 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         }
                     }
                 } catch (e2) { bytesWritten = false; }
-                if (bytesWritten) return;
+                if (bytesWritten) {
+                    dlLog('write', 'String.getBytes + out.write 成功');
+                    return 'String.getBytes';
+                }
+                dlLog('write', 'String.getBytes 方式失败，继续尝试 DataOutputStream');
                 // 兜底 2：DataOutputStream.writeBytes（历史上可能写出 0 字节，仅作最后尝试，上层会校验大小）
                 var dos = null;
                 try {
@@ -10145,7 +10179,8 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     dos.writeBytes(bin);
                     dos.flush();
                     dos.close();
-                    return;
+                    dlLog('write', 'DataOutputStream.writeBytes 调用完成（大小待上层校验）');
+                    return 'DataOutputStream.writeBytes';
                 }
                 var Base64 = plus.android.importClass('android.util.Base64');
                 if (!Base64 || typeof Base64.decode !== 'function') throw new Error('Base64 接口不可用');
@@ -10155,9 +10190,12 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     out.write(rawBytes);
                     out.flush();
                     out.close();
+                    dlLog('write', 'Base64.decode + out.write 成功');
                 } catch (e4) {
+                    dlLog('write', 'Base64.decode + out.write 失败：' + normalizeNativeError(e4));
                     throw new Error('无法写入字节数据（' + normalizeNativeError(e4) + '）');
                 }
+                return 'Base64.decode';
             }
 
             // 读取媒体库条目当前的字节数（-1 表示当前环境拿不到，不做强校验）
@@ -10205,6 +10243,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         stage = '解码文件数据';
                         var decoded = decodeBase64ToBinaryString(b64);
                         var bin = decoded.bin, norm = decoded.norm;
+                        dlLog('mediastore', '开始：' + name + '，' + bin.length + 'B，Android ' + version);
 
                         if (version >= 10) {
                             stage = '获取媒体库';
@@ -10221,6 +10260,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                 return typeof resolver[m] !== 'function';
                             });
                             if (missing.length) throw new Error('ContentResolver 未桥接，缺少：' + missing.join('/'));
+                            dlLog('mediastore', 'ContentResolver 就绪，insert/openOutputStream/update/delete 均已桥接');
 
                             var uri = null, out = null;
                             try {
@@ -10235,16 +10275,19 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                 values.put('is_pending', 1);
                                 uri = resolver.insert(Uri.parse('content://media/external/downloads'), values);
                                 if (!uri) throw new Error('媒体库 insert 返回空');
+                                dlLog('mediastore', 'insert 成功，uri=' + String(uri));
 
                                 stage = '打开写入流';
                                 out = resolver.openOutputStream(uri);
                                 if (!out) throw new Error('openOutputStream 返回空');
+                                dlLog('mediastore', 'openOutputStream 成功');
                                 // 返回的流实例同样需要导入，才能调用 write/flush/close
                                 plus.android.importClass(out);
 
                                 stage = '写入文件';
-                                writeBinaryToOutputStream(out, bin, norm);
+                                var usedWriter = writeBinaryToOutputStream(out, bin, norm);
                                 out = null;
+                                dlLog('mediastore', '写入调用返回，使用方式=' + usedWriter + '，待校验落盘大小');
 
                                 stage = '发布文件';
                                 var done = new ContentValues();
@@ -10258,15 +10301,20 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                 stage = '校验文件大小';
                                 var expected = bin.length;
                                 var actual = getMediaFileSize(resolver, uri);
-                                if (actual >= 0 && actual !== expected) {
-                                    console.warn('[download] 首次写入大小不符（' + actual + 'B / 期望 ' + expected + 'B），重写一次');
+                                dlLog('mediastore', '落盘大小=' + actual + 'B，期望=' + expected + 'B');
+                                // 拿不到真实大小就无法确认写入成功，交给下一条路径复核（失败会清理半成品）
+                                if (actual < 0) throw new Error('无法读取落盘大小，无法确认写入成功');
+                                if (actual !== expected) {
+                                    dlLog('mediastore', '大小不符，重写一次');
                                     var out2 = resolver.openOutputStream(uri);
                                     if (!out2) throw new Error('重新打开写入流失败');
                                     plus.android.importClass(out2);
-                                    writeBinaryToOutputStream(out2, bin, norm);
+                                    var usedWriter2 = writeBinaryToOutputStream(out2, bin, norm);
                                     out2 = null;
                                     var actual2 = getMediaFileSize(resolver, uri);
-                                    if (actual2 >= 0 && actual2 !== expected) {
+                                    dlLog('mediastore', '重写方式=' + usedWriter2 + '，落盘大小=' + actual2 + 'B');
+                                    if (actual2 < 0) throw new Error('重写后仍无法读取落盘大小');
+                                    if (actual2 !== expected) {
                                         throw new Error('实际写入 ' + actual2 + ' 字节，应为 ' + expected + ' 字节');
                                     }
                                     console.log('[download] 重写成功：' + name + ' ' + expected + 'B');
@@ -10277,6 +10325,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                 return;
                             } catch (e) {
                                 // 失败时清理半成品，避免留下 is_pending=1 的隐藏文件
+                                dlLog('mediastore', '失败于「' + stage + '」：' + normalizeNativeError(e) + '（已清理半成品）');
                                 if (out) { try { out.close(); } catch (ignore) {} }
                                 if (uri) { try { resolver.delete(uri, null, null); } catch (ignore) {} }
                                 reject(new Error(stage + '失败：' + normalizeNativeError(e)));
@@ -10286,67 +10335,325 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
 
                         // Android 9 及以下：直接写入公共目录（需要 WRITE_EXTERNAL_STORAGE 运行时权限）
                         stage = '写入公共下载目录';
+                        dlLog('mediastore', 'Android ' + version + ' 走旧版公共目录写入');
                         ensureLegacyWritePermission().then(function (ok) {
-                            if (!ok) { reject(new Error('写入公共下载目录失败：未授予存储权限')); return; }
+                            if (!ok) {
+                                dlLog('mediastore', '未授予存储权限，旧版路径放弃');
+                                reject(new Error('写入公共下载目录失败：未授予存储权限')); return;
+                            }
                             try {
                                 var File = plus.android.importClass('java.io.File');
                                 var FileOutputStream = plus.android.importClass('java.io.FileOutputStream');
                                 var dir = new File('/storage/emulated/0/Download/SuChat');
                                 if (!dir.exists()) dir.mkdirs();
                                 var fos = new FileOutputStream(new File(dir, name));
-                                writeBinaryToOutputStream(fos, bin, norm);
+                                var usedWriter3 = writeBinaryToOutputStream(fos, bin, norm);
                                 // 同样按落盘大小校验，避免 0 字节“成功”
                                 var fobj = new File(dir, name);
                                 plus.android.importClass(fobj);
                                 var len = (typeof fobj.length === 'function') ? fobj.length() : -1;
-                                if (typeof len === 'number' && len >= 0 && len !== bin.length) {
+                                dlLog('mediastore', '旧版路径：方式=' + usedWriter3 + '，落盘大小=' + len + 'B，期望=' + bin.length + 'B');
+                                if (typeof len !== 'number' || len < 0) {
+                                    throw new Error('无法读取落盘大小，无法确认写入成功');
+                                }
+                                if (len !== bin.length) {
                                     throw new Error('实际写入 ' + len + ' 字节，应为 ' + bin.length + ' 字节');
                                 }
                                 resolve();
                             } catch (e) {
+                                dlLog('mediastore', '旧版路径失败：' + normalizeNativeError(e));
                                 reject(new Error('写入公共下载目录失败：' + normalizeNativeError(e)));
                             }
                         });
                     } catch (e) {
+                        dlLog('mediastore', '准备阶段失败于「' + stage + '」：' + normalizeNativeError(e));
                         reject(new Error(stage + '失败：' + normalizeNativeError(e)));
                     }
                 });
             }
 
-            function plusDownloader(url, name) {
+            // 路径 3：系统下载器（仅 http/https 源；写完同样校验字节数）
+            function plusDownloader(url, name, expectedSize) {
                 return new Promise(function (resolve, reject) {
                     try {
                         if (!plus.downloader || typeof plus.downloader.createDownload !== 'function') {
-                            reject(new Error('无可用下载方式')); return;
+                            reject(new Error('系统下载器不可用')); return;
                         }
+                        dlLog('downloader', '创建任务：' + String(url).slice(0, 100));
                         var task = plus.downloader.createDownload(url, { filename: '_downloads/SuChat/' + name }, function (d, status) {
-                            if (status === 200) resolve({ path: d && d.filename });
-                            else reject(new Error('下载失败（' + status + '）'));
+                            var path = (d && d.filename) || '';
+                            dlLog('downloader', '任务结束 status=' + status + '，filename=' + path);
+                            if (status !== 200 && status !== 206) { reject(new Error('下载失败（HTTP ' + status + '）')); return; }
+                            try {
+                                plus.io.resolveLocalFileSystemURL(path, function (entry) {
+                                    entry.file(function (f) {
+                                        dlLog('downloader', '落盘大小=' + f.size + 'B，期望=' + (typeof expectedSize === 'number' ? expectedSize + 'B' : '未知'));
+                                        if (typeof expectedSize === 'number' && f.size !== expectedSize) {
+                                            reject(new Error('下载文件大小不符（' + f.size + '/' + expectedSize + '）'));
+                                        } else {
+                                            resolve({ path: path });
+                                        }
+                                    }, function (e) { reject(new Error('读取下载文件失败：' + normalizeNativeError(e))); });
+                                }, function (e) { reject(new Error('解析下载文件失败：' + normalizeNativeError(e))); });
+                            } catch (e) { reject(e); }
                         });
                         task.start();
                     } catch (e) { reject(e); }
                 });
             }
 
-            function saveInApp(source, name, okText) {
-                return fetchAsBase64(source)
-                    .then(function (data) {
-                        return saveBase64ToPublicDownloads(data.b64, name, data.mime);
-                    })
-                    .catch(function (err) {
-                        // 远程 http(s) 资源再用系统下载器兜底
-                        if (/^http/i.test(String(source))) return plusDownloader(source, name);
-                        throw err;
-                    })
-                    .then(function (result) {
-                        if (result && result.path) showToast('✅ 已下载：' + result.path);
-                        else showToast(okText || ('✅ 已保存到 Download/SuChat/' + name));
-                        return true;
-                    })
-                    .catch(function (err) {
-                        showToast('❌ 保存失败：' + normalizeNativeError(err));
-                        return false;
+            // 路径 2：plus.io FileEntry / FileWriter 写 Blob
+            // 先试公共下载目录（PUBLIC_DOWNLOADS），不可用再写应用私有目录（PRIVATE_DOC）；
+            // 成功标准同样是 entry.file() 拿到的真实 size == 期望字节数。
+            function plusIoWriteToFs(fsType, tag, payload, name) {
+                return new Promise(function (resolve, reject) {
+                    if (!window.plus || !plus.io || typeof plus.io.requestFileSystem !== 'function') {
+                        reject(new Error('plus.io 不可用')); return;
+                    }
+                    var settled = false;
+                    var timer = setTimeout(function () { finish(new Error('写入超时（20s）')); }, 20000);
+                    function finish(err, res) {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timer);
+                        if (err) reject(err); else resolve(res);
+                    }
+                    plus.io.requestFileSystem(fsType, function (fs) {
+                        dlLog(tag, 'requestFileSystem 成功，root=' + (fs && fs.root ? fs.root.fullPath : '?'));
+                        fs.root.getDirectory('SuChat', { create: true, exclusive: false }, function (dir) {
+                            dlLog(tag, '目录就绪：' + dir.fullPath);
+                            dir.getFile(name, { create: true, exclusive: false }, function (entry) {
+                                dlLog(tag, '文件就绪：' + entry.fullPath);
+                                entry.createWriter(function (writer) {
+                                    var phase = 'truncate';
+                                    var wrote = false;
+                                    var truncTimer = 0;
+                                    function writeNow() {
+                                        if (wrote) return;
+                                        wrote = true;
+                                        phase = 'write';
+                                        try {
+                                            dlLog(tag, '写入 ' + payload.blob.size + 'B（Blob）');
+                                            writer.write(payload.blob);
+                                            return;
+                                        } catch (e) {
+                                            dlLog(tag, 'write(Blob) 抛错，改试 ArrayBuffer：' + normalizeNativeError(e));
+                                        }
+                                        try {
+                                            writer.write(payload.buffer);
+                                        } catch (e2) {
+                                            finish(new Error('writer.write 失败：' + normalizeNativeError(e2)));
+                                        }
+                                    }
+                                    writer.onerror = function (e) {
+                                        dlLog(tag, 'writer.onerror：' + normalizeNativeError(e));
+                                        finish(new Error('写入失败：' + normalizeNativeError(e)));
+                                    };
+                                    writer.onwriteend = function () {
+                                        if (phase === 'truncate') {
+                                            if (truncTimer) { clearTimeout(truncTimer); truncTimer = 0; }
+                                            writeNow();
+                                            return;
+                                        }
+                                        if (phase !== 'write') return;
+                                        phase = 'verify';
+                                        dlLog(tag, 'writeend，writer.length=' + writer.length);
+                                        entry.file(function (f) {
+                                            dlLog(tag, '落盘大小=' + f.size + 'B');
+                                            finish(null, { path: entry.fullPath, size: f.size });
+                                        }, function (e) {
+                                            finish(new Error('读取落盘文件失败：' + normalizeNativeError(e)));
+                                        });
+                                    };
+                                    try {
+                                        writer.truncate(0);
+                                        // 个别实现 truncate 不回调 writeend，1.5s 后直接写
+                                        truncTimer = setTimeout(function () {
+                                            if (phase === 'truncate') {
+                                                dlLog(tag, 'truncate 无回调，直接写入');
+                                                writeNow();
+                                            }
+                                        }, 1500);
+                                    } catch (e) {
+                                        dlLog(tag, 'truncate 不可用，直接写入：' + normalizeNativeError(e));
+                                        writeNow();
+                                    }
+                                }, function (e) { finish(new Error('createWriter 失败：' + normalizeNativeError(e))); });
+                            }, function (e) { finish(new Error('getFile 失败：' + normalizeNativeError(e))); });
+                        }, function (e) { finish(new Error('getDirectory 失败：' + normalizeNativeError(e))); });
+                    }, function (e) { finish(new Error('requestFileSystem 失败：' + normalizeNativeError(e))); });
+                });
+            }
+
+            function plusIoWriteFile(decoded, name, mime, expected) {
+                var bin = decoded.bin;
+                var u8 = new Uint8Array(bin.length);
+                for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i) & 0xff;
+                var payload = {
+                    blob: new Blob([u8], { type: mime || 'application/octet-stream' }),
+                    buffer: u8.buffer
+                };
+                var hasPublic = window.plus && plus.io && typeof plus.io.PUBLIC_DOWNLOADS !== 'undefined';
+                var hasPrivate = window.plus && plus.io && typeof plus.io.PRIVATE_DOC !== 'undefined';
+                var pubTry = hasPublic
+                    ? plusIoWriteToFs(plus.io.PUBLIC_DOWNLOADS, 'plusio-public', payload, name)
+                    : Promise.reject(new Error('PUBLIC_DOWNLOADS 不可用'));
+                return pubTry.then(function (r) {
+                    if (typeof expected === 'number' && r.size !== expected) {
+                        throw new Error('落盘大小不符（' + r.size + '/' + expected + '）');
+                    }
+                    return { path: r.path, isPublic: true };
+                }).catch(function (e1) {
+                    dlLog('plusio', '公共下载目录不可用：' + normalizeNativeError(e1) + '，改试应用私有目录');
+                    if (!hasPrivate) return Promise.reject(new Error('plus.io 文件系统不可用'));
+                    return plusIoWriteToFs(plus.io.PRIVATE_DOC, 'plusio-private', payload, name).then(function (r) {
+                        if (typeof expected === 'number' && r.size !== expected) {
+                            throw new Error('私有目录落盘大小不符（' + r.size + '/' + expected + '）');
+                        }
+                        return { path: r.path, isPublic: false };
                     });
+                });
+            }
+
+            // 路径 4：系统保存/分享通道（用户自己选位置，避免文件凭空消失）
+            function shareFileViaSystem(path, name) {
+                return new Promise(function (resolve, reject) {
+                    if (!window.plus) { reject(new Error('非 App 环境')); return; }
+                    var abs = path;
+                    try {
+                        if (plus.io && typeof plus.io.convertLocalFileSystemURL === 'function' && !/^file:/i.test(path)) {
+                            abs = plus.io.convertLocalFileSystemURL(path);
+                        }
+                    } catch (e) {}
+                    if (plus.share && typeof plus.share.sendWithSystem === 'function') {
+                        dlLog('share', '调用系统分享（另存为）：' + abs);
+                        try {
+                            plus.share.sendWithSystem({ type: 'file', filePaths: [abs], content: name }, function () {
+                                dlLog('share', '系统分享面板已返回');
+                                resolve({ path: abs, handedToSystem: true });
+                            }, function (e) {
+                                dlLog('share', '系统分享失败：' + normalizeNativeError(e));
+                                reject(new Error('系统分享失败：' + normalizeNativeError(e)));
+                            });
+                            return;
+                        } catch (e) {
+                            dlLog('share', '调用系统分享抛错：' + normalizeNativeError(e));
+                        }
+                    }
+                    if (plus.runtime && typeof plus.runtime.openFile === 'function') {
+                        dlLog('share', '分享不可用，改用系统打开：' + abs);
+                        plus.runtime.openFile(abs, function () {
+                            resolve({ path: abs, handedToSystem: true });
+                        }, function (e) {
+                            reject(new Error('系统打开失败：' + normalizeNativeError(e)));
+                        });
+                        return;
+                    }
+                    reject(new Error('系统分享/打开接口不可用'));
+                });
+            }
+
+            // 每条路径统一记录耗时和结果，失败不打断后续路径
+            var _dlPathLabels = { mediastore: '系统媒体库', plusio: '文件写入', downloader: '系统下载器', share: '系统分享' };
+            var _dlAttempted = [];
+            var _dlLastFail = '';
+            function _tryDownloadPath(tag, fn) {
+                _dlAttempted.push(tag);
+                dlLog(tag, '尝试开始');
+                var t0 = Date.now();
+                return Promise.resolve().then(fn).then(function (res) {
+                    dlLog(tag, '成功（' + (Date.now() - t0) + 'ms）' + (res && res.path ? '，path=' + res.path : ''));
+                    return res || {};
+                }).catch(function (e) {
+                    var msg = normalizeNativeError(e);
+                    _dlLastFail = (_dlPathLabels[tag] || tag) + '：' + msg;
+                    dlLog(tag, '失败（' + (Date.now() - t0) + 'ms）：' + msg);
+                    return null;
+                });
+            }
+
+            // ===== 多路径依次尝试保存 =====
+            // 顺序：1) MediaStore+Native.js 流 → 2) plus.io FileWriter（公共→私有）
+            //      → 3) plus.downloader（仅 http/https）→ 4) 系统分享/打开（交给用户选位置）
+            // 任何一条路径真实落盘字节数 == 期望字节数才算成功；全部失败才提示失败。
+            function saveInApp(source, name, okText) {
+                var expected = 0;
+                _dlAttempted = [];
+                _dlLastFail = '';
+                var isHttpSource = /^https?:/i.test(String(source));
+                return fetchAsBase64(source).catch(function (fetchErr) {
+                    // 远程 http(s) 源读不出字节（CORS/证书/跨域等）时，直接交给系统下载器；
+                    // 这种场景拿不到期望大小，落盘后只能记录实际大小（不做等值校验）
+                    if (!isHttpSource) throw fetchErr;
+                    dlLog('orchestrator', '读取源数据失败：' + normalizeNativeError(fetchErr) + '，改走系统下载器（大小未知）');
+                    return null;
+                }).then(function (data) {
+                    if (!data) {
+                        return _tryDownloadPath('downloader', function () {
+                            return plusDownloader(source, name, null);
+                        }).then(function (r) {
+                            if (r) return { via: 'downloader', path: r.path, isPublic: false };
+                            return null;
+                        });
+                    }
+                    var decoded = decodeBase64ToBinaryString(data.b64);
+                    expected = decoded.bin.length;
+                    var mime = data.mime || 'application/octet-stream';
+                    dlLog('orchestrator', '开始保存：' + name + '，期望 ' + expected + 'B，mime=' + mime);
+                    return _tryDownloadPath('mediastore', function () {
+                        return saveBase64ToPublicDownloads(data.b64, name, mime).then(function () {
+                            return { path: 'Download/SuChat/' + name, isPublic: true };
+                        });
+                    }).then(function (r1) {
+                        if (r1) return { via: 'mediastore', path: r1.path, isPublic: true };
+                        return _tryDownloadPath('plusio', function () {
+                            return plusIoWriteFile(decoded, name, mime, expected);
+                        }).then(function (r2) {
+                            if (r2 && r2.isPublic) return { via: 'plusio', path: r2.path, isPublic: true };
+                            var p3 = Promise.resolve(null);
+                            if (isHttpSource) {
+                                p3 = _tryDownloadPath('downloader', function () {
+                                    return plusDownloader(source, name, expected);
+                                });
+                            }
+                            return p3.then(function (r3) {
+                                if (r3) return { via: 'downloader', path: r3.path, isPublic: false };
+                                // 系统通道需要本地文件：复用 plus.io 私有目录产物
+                                if (r2 && r2.path) {
+                                    return _tryDownloadPath('share', function () {
+                                        return shareFileViaSystem(r2.path, name);
+                                    }).then(function (rs) {
+                                        if (rs) return { via: 'share', path: r2.path, isPublic: false };
+                                        return { via: 'plusio', path: r2.path, isPublic: false, privateOnly: true };
+                                    });
+                                }
+                                return null;
+                            });
+                        });
+                    });
+                }).then(function (res) {
+                    if (!res) throw new Error('所有写入方式均失败');
+                    if (res.via === 'mediastore' || res.via === 'plusio') {
+                        showToast(okText || ('✅ 已保存到 Download/SuChat/' + name));
+                    } else if (res.via === 'downloader') {
+                        showToast('✅ 已下载：' + (res.path || name));
+                    } else if (res.via === 'share') {
+                        showToast('✅ 已交给系统保存，请在系统面板中选择位置');
+                    } else if (res.privateOnly) {
+                        showToast('⚠️ 已写入应用私有目录：' + res.path + '（未能在公共目录保存）');
+                    } else {
+                        showToast(okText || ('✅ 已保存：' + name));
+                    }
+                    dlLog('orchestrator', '完成：via=' + res.via + '，path=' + (res.path || ''));
+                    return true;
+                }).catch(function (err) {
+                    var reason = normalizeNativeError(err);
+                    dlLog('orchestrator', '全部失败：' + reason);
+                    var tried = _dlAttempted.length ? ('已尝试 ' + _dlAttempted.length + ' 种保存方式') : '未找到可用的保存方式';
+                    var last = _dlLastFail ? ('，最后失败：' + _dlLastFail) : '';
+                    showToast('❌ 保存失败：' + tried + last + '（诊断日志：控制台 [download] / __suDumpDownloadLogs()）');
+                    return false;
+                });
             }
 
             function downloadToDevice(source, filename, okText) {
@@ -10746,10 +11053,11 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         recordBtn.classList.add('recording');
                         recordStatus.textContent = '录音中... 松手发送';
                         recordTimerInterval = setInterval(updateRecordTimer, 200);
-                        // 显示"对方正在说话"提示，隐藏状态和输入提示
-                        if (chatSpeaking) chatSpeaking.style.display = 'flex';
-                        if (chatStatus) chatStatus.style.display = 'none';
-                        if (chatTyping) chatTyping.style.display = 'none';
+                        // 本端录音 ≠ 本端显示"对方正在说话"：
+                        // 该提示只属于接收方。本端只把 speaking 信令发给对方，不动自己的页眉，
+                        // 否则会出现"自己说话时自己这边提示对方正在说话、对方那边什么都没有"的反向显示。
+                        recordTargetId = currentChatId;
+                        sendSpeakingNotice(recordTargetId, true);
                     })
                     .catch(err => {
                         showToast('无法访问麦克风: ' + err.message);
@@ -10769,8 +11077,9 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 recordBtn.classList.remove('recording', 'cancel');
                 clearInterval(recordTimerInterval);
                 recordTimerInterval = null;
-                // 隐藏"对方正在说话"提示，恢复状态显示
-                if (chatSpeaking) chatSpeaking.style.display = 'none';
+                // 通知对方"我已停止说话"，让对方页眉的提示立即消失（不等安全超时）
+                if (recordTargetId) sendSpeakingNotice(recordTargetId, false);
+                recordTargetId = null;
                 // 恢复在线状态显示
                 if (currentChatId && sessions[currentChatId] && chatStatus) {
                     chatStatus.style.display = '';
@@ -10801,6 +11110,9 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 const mins = Math.floor(elapsed / 60);
                 const secs = elapsed % 60;
                 recordTimer.textContent = mins + ':' + (secs < 10 ? '0' : '') + secs;
+                // 录音期间续期 speaking（sendSpeakingNotice 内部 1.5s 节流），
+                // 避免对端 6s 安全超时先到把提示收掉
+                if (recordTargetId) sendSpeakingNotice(recordTargetId, true);
             }
 
             function openRecordPanel() {
@@ -11709,11 +12021,16 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 if (!s) return;
                 // 清理上一个会话的 typing 状态
                 if (chatTyping.style.display !== 'none') hideTypingIndicator(currentChatId);
-                // 隐藏"对方正在说话"提示
-                if (chatSpeaking) chatSpeaking.style.display = 'none';
+                // 切会话：清掉上一个会话遗留的"正在说话"提示与计时器
+                Object.keys(_speakingTimers).forEach(k => {
+                    clearTimeout(_speakingTimers[k]);
+                    delete _speakingTimers[k];
+                });
+                chatSpeaking.style.display = 'none';
                 chatTitle.textContent = _tf(getSessionDisplayName(sessionId), { source: 'chat_title', sessionId: sessionId });
                 chatStatus.textContent = s.online ? _tf('在线', { source: 'chat_status' }) : _tf('离线', { source: 'chat_status' });
                 chatStatus.className = 'c-status' + (s.online ? '' : ' offline');
+                chatStatus.style.display = '';
                 s.unread = 0;
                 searchBar.classList.remove('active');
                 searchInput.value = '';
@@ -11831,6 +12148,13 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 restoreBottomNav();
                 if (typeof closeRemarkModal === 'function') closeRemarkModal();
                 closeExtendPanel();
+                // 清掉"正在说话"提示与计时器（若正在录音，closeExtendPanel → stopRecording 已通知对方停止）
+                Object.keys(_speakingTimers).forEach(k => {
+                    clearTimeout(_speakingTimers[k]);
+                    delete _speakingTimers[k];
+                });
+                hideSpeakingIndicator(null);
+                chatStatus.style.display = '';
                 hideMsgMenu();
                 searchBar.classList.remove('active');
                 updateQuotePreview();
@@ -14101,6 +14425,12 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         showTypingIndicator(from);
                         break;
 
+                    case 'speaking':
+                        // 对方在录音 → 本端页眉显示"对方正在说话"（仅当前会话，且排除自己）
+                        if (data.on) showSpeakingIndicator(from);
+                        else hideSpeakingIndicator(from);
+                        break;
+
                     case 'profile_cover_request':
                         // 好友索要我的主页背景（仅好友间响应）
                         if (friends.includes(from) && typeof myProfileCover !== 'undefined') {
@@ -15551,7 +15881,8 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     delete _typingTimers[peerId];
                 }
                 chatTyping.style.display = 'none';
-                chatStatus.style.display = '';
+                // 对方正在说话时，页眉位置让给"对方正在说话"，不要抢回在线状态文字
+                if (chatSpeaking.style.display === 'none') chatStatus.style.display = '';
             }
             // 本地输入时通知对方
             let _lastTypingSent = 0;
@@ -15561,6 +15892,55 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 if (now - _lastTypingSent < 1500) return; // 节流：1.5s 内只发一次
                 _lastTypingSent = now;
                 try { secureSend(peerId, { type: 'typing', time: now }, true); } catch (e) {}
+            }
+
+            // ===== "正在说话" 状态管理 =====
+            // 方向约定（重要）：
+            //   · speaking 是「录音方 → 对方」的单向通知，本端录音时绝不显示该提示；
+            //   · 只有收到对方发来的 speaking:true，且 from 就是当前会话、且不是自己时，才显示。
+            const _speakingTimers = Object.create(null);  // { peerId: timeoutId }
+            const SPEAKING_SHOW_MS = 6000;  // 收到 speaking:true 后最多显示 6 秒（录音方每 1.5 秒续期）
+
+            function showSpeakingIndicator(peerId) {
+                if (!peerId) return;
+                if (peerId === myPeerId) return;          // 防御：排除自己发出的包
+                if (currentChatId !== peerId) return;     // 只显示当前打开的会话
+                chatSpeaking.style.display = 'flex';
+                chatStatus.style.display = 'none';
+                chatTyping.style.display = 'none';
+                // 每收到一次续期包就重新计时，正常录音不会被超时误判
+                clearTimeout(_speakingTimers[peerId]);
+                _speakingTimers[peerId] = setTimeout(() => {
+                    hideSpeakingIndicator(peerId);
+                }, SPEAKING_SHOW_MS);
+            }
+            function hideSpeakingIndicator(peerId) {
+                if (peerId && _speakingTimers[peerId]) {
+                    clearTimeout(_speakingTimers[peerId]);
+                    delete _speakingTimers[peerId];
+                }
+                chatSpeaking.style.display = 'none';
+                // 没有"正在输入"、本端也没在录音时，才把在线状态文字还回去
+                if (chatTyping.style.display === 'none' && !isRecording) {
+                    chatStatus.style.display = '';
+                }
+            }
+            // 录音方调用：把"我在说话"通知给对方；true 时 1.5s 内只发一次（录音期间续期用），false 立即发送
+            let _speakingPeer = null;
+            let _lastSpeakingSent = 0;
+            function sendSpeakingNotice(peerId, on) {
+                if (!peerId || peerId === myPeerId) return;
+                const now = Date.now();
+                if (on && _speakingPeer === peerId && now - _lastSpeakingSent < 1500) return;
+                if (on) {
+                    _speakingPeer = peerId;
+                    _lastSpeakingSent = now;
+                } else {
+                    // 停止必须立刻发出，让对方提示"及时消失"，不能被节流吞掉
+                    _speakingPeer = null;
+                    _lastSpeakingSent = 0;
+                }
+                try { secureSend(peerId, { type: 'speaking', on: !!on, time: now }, true); } catch (e) {}
             }
 
             // 刷新在线状态（手动下拉触发）：遍历所有会话，检测在线状态
