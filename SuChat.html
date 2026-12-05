@@ -3160,6 +3160,17 @@
             white-space: pre-wrap;
             word-break: break-word;
         }
+        /* 下载诊断消息：允许长按选择复制，限制高度避免撑爆聊天区 */
+        .msg.diag .m-text {
+            -webkit-user-select: text;
+            user-select: text;
+            white-space: pre-wrap;
+            word-break: break-all;
+            max-height: 280px;
+            overflow-y: auto;
+            font-family: monospace;
+            font-size: 11px;
+        }
 
         /* 传输进度层（覆盖在 sticker-inline / media-inline / file-card / voice-card 之上） */
         .transfer-overlay {
@@ -3895,6 +3906,57 @@
             transform: translateX(-50%) translateY(0);
         }
 
+        /* ===== 保存失败诊断面板（可复制日志） ===== */
+        .dl-diag-mask {
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.55);
+            z-index: 3000;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+        }
+        .dl-diag-panel {
+            width: 100%;
+            max-width: 560px;
+            max-height: 80vh;
+            background: #141a24;
+            color: #eef2f8;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 14px;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .dl-diag-title { padding: 14px 16px 6px; font-size: 15px; font-weight: 600; }
+        .dl-diag-hint { padding: 0 16px 10px; font-size: 12px; color: #8a9bb5; line-height: 1.55; }
+        .dl-diag-text {
+            flex: 1;
+            min-height: 180px;
+            margin: 0 16px;
+            padding: 10px;
+            background: #0b0e14;
+            color: #c8d4e6;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 8px;
+            font-family: monospace;
+            font-size: 11px;
+            line-height: 1.5;
+            resize: vertical;
+        }
+        .dl-diag-actions { display: flex; gap: 10px; padding: 12px 16px 16px; }
+        .dl-diag-actions button {
+            flex: 1;
+            padding: 10px 12px;
+            border-radius: 10px;
+            border: 0;
+            font-size: 13px;
+            background: #2a3548;
+            color: #eef2f8;
+        }
+        .dl-diag-actions .dl-diag-copy { background: #7c8cff; color: #0b0e14; font-weight: 600; }
+
         /* ===== 响应式 ===== */
         @media (max-width: 480px) {
             .connect-area .group {
@@ -4202,6 +4264,7 @@
                     <div class="storage-bar-fill" id="storageBarFill"></div>
                 </div>
                 <button class="manage-files-btn" id="manageFilesBtn">📂 管理文件</button>
+                <button class="manage-files-btn" id="downloadDiagBtn" style="margin-top:8px;">🧪 下载诊断</button>
             </div>
 
             <!-- 关于账号 -->
@@ -6758,6 +6821,13 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         renderFileMgrTab('sessions').catch(err => {
                             console.warn('[renderFileMgrTab] error:', err);
                         });
+                    });
+                }
+                // 下载诊断入口（我的 → 储存）：无控制台时也能在应用内取日志
+                const diagBtn = document.getElementById('downloadDiagBtn');
+                if (diagBtn) {
+                    diagBtn.addEventListener('click', () => {
+                        openDownloadDiagManually();
                     });
                 }
             }
@@ -10245,9 +10315,36 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     else if (typeof e.fsErrorCode !== 'undefined' && e.fsErrorCode !== null) parts.push('fsErrorCode=' + ioErrName(e.fsErrorCode));
                 } catch (x) {}
                 if (parts.length) return parts.join('，');
+                // 桥接过来的 Java 异常对象常常读不到 name/message，尝试用 Native.js 反射取真实信息
+                try {
+                    if (window.plus && plus.android && typeof plus.android.invoke === 'function') {
+                        var jm = plus.android.invoke(e, 'getMessage');
+                        if (jm) return 'Java异常：' + String(jm);
+                        var jt = plus.android.invoke(e, 'toString');
+                        if (jt && String(jt) !== '[object Object]') return String(jt);
+                    }
+                } catch (x) {}
                 var s = '';
                 try { s = String(e); } catch (x) {}
                 return (s && s !== '[object Object]') ? s : '未知错误（对象无可读字段）';
+            }
+            // 写入器对象自检：判断 createWriter 拿到的是不是正确的 FileWriter
+            function _objDesc(o) {
+                try {
+                    if (o === null) return 'null';
+                    if (typeof o === 'undefined') return 'undefined';
+                    var ctor = '';
+                    try { if (o.constructor && o.constructor.name) ctor = o.constructor.name; } catch (x) {}
+                    var keys = [];
+                    try { for (var k in o) { if (keys.length < 12) keys.push(k); } } catch (x) {}
+                    var exotic = '';
+                    try { if (typeof o.getClass === 'function') exotic = '，getClass=' + String(plus.android.invoke(o, 'getClass')); } catch (x) {}
+                    return 'typeof=' + typeof o + (ctor ? '，ctor=' + ctor : '')
+                        + '，write=' + (typeof o.write) + '，flush=' + (typeof o.flush) + '，close=' + (typeof o.close)
+                        + '，truncate=' + (typeof o.truncate) + '，keys=[' + keys.join(',') + ']' + exotic;
+                } catch (e) {
+                    return '对象自检失败：' + nativeErrText(e);
+                }
             }
             // plus.io 错误分类：让用户一眼看出是“无权限”还是“路径不存在”
             function ioErrCategory(e) {
@@ -10653,12 +10750,14 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     function attempt(entry, idx, tried) {
                         if (settled) return;
                         if (idx >= PLUS_IO_WRITE_TYPES.length) {
-                            finish(new Error('四种入参均写入失败（' + name + '）：' + tried.join('；')));
+                            // 四种入参都在同一处失败 → 说明写入器桥接本身有问题，改用 plus.android.invoke 显式调用 Java 方法
+                            tryInvokeAttempt(entry, tried);
                             return;
                         }
                         var type = PLUS_IO_WRITE_TYPES[idx];
                         var label = PLUS_IO_TYPE_LABEL[type] || type;
                         var onWriterOk = function (writer) {
+                            dlLog(tag, 'createWriter 返回对象：' + _objDesc(writer));
                             var phase = 'truncate';
                             var wrote = false;
                             var truncTimer = 0;
@@ -10748,6 +10847,110 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                             tried.push(label + '→' + reason2);
                             dlLog(tag, '入参[' + label + '] ' + reason2);
                             attempt(entry, idx + 1, tried);
+                        }
+                    }
+
+                    // 最后一条写入路径：不依赖 imported 实例方法，用 plus.android.invoke 显式调 Java 方法
+                    // 依次尝试 write(byte[]) → write(java.lang.String) → write(JS string)，随后 invoke flush/close
+                    function tryInvokeAttempt(entry, tried) {
+                        if (settled) return;
+                        if (!window.plus || !plus.android || typeof plus.android.invoke !== 'function') {
+                            finish(new Error('四种入参均写入失败，且无 plus.android.invoke（' + name + '）：' + tried.join('；')));
+                            return;
+                        }
+                        dlLog(tag, '四种入参均失败，进入 plus.android.invoke 写入路径');
+                        var invokeStarted = false;
+                        try {
+                            entry.createWriter(function (writer) {
+                                dlLog(tag, 'invoke 路径 writer 对象：' + _objDesc(writer));
+                                var phase = 'truncate';
+                                var truncTimer = 0;
+                                function invokeWrite() {
+                                    if (invokeStarted || settled) return;
+                                    invokeStarted = true;
+                                    if (truncTimer) { clearTimeout(truncTimer); truncTimer = 0; }
+                                    var bytes = null, javaStr = null;
+                                    try {
+                                        var JString = plus.android.importClass('java.lang.String');
+                                        javaStr = new JString(payload.bin);
+                                        if (javaStr && typeof javaStr.getBytes === 'function') {
+                                            bytes = javaStr.getBytes('ISO-8859-1');
+                                        }
+                                        dlLog(tag, 'invoke 路径：byte[] 长度=' + (bytes ? bytes.length : '空'));
+                                    } catch (e) {
+                                        dlLog(tag, 'invoke 路径：生成 Java 字节失败：' + nativeErrText(e));
+                                    }
+                                    var wrote = false;
+                                    // 变体 A：write(byte[])
+                                    if (bytes) {
+                                        try {
+                                            plus.android.invoke(writer, 'write', bytes);
+                                            wrote = true;
+                                            dlLog(tag, 'invoke write(byte[]) 调用成功');
+                                        } catch (e) { dlLog(tag, 'invoke write(byte[]) 失败：' + nativeErrText(e)); }
+                                    }
+                                    // 变体 B：write(java.lang.String)
+                                    if (!wrote && javaStr) {
+                                        try {
+                                            plus.android.invoke(writer, 'write', javaStr);
+                                            wrote = true;
+                                            dlLog(tag, 'invoke write(java.lang.String) 调用成功');
+                                        } catch (e) { dlLog(tag, 'invoke write(java.lang.String) 失败：' + nativeErrText(e)); }
+                                    }
+                                    // 变体 C：write(JS string)
+                                    if (!wrote) {
+                                        try {
+                                            plus.android.invoke(writer, 'write', payload.bin);
+                                            wrote = true;
+                                            dlLog(tag, 'invoke write(JS string) 调用成功');
+                                        } catch (e) { dlLog(tag, 'invoke write(JS string) 失败：' + nativeErrText(e)); }
+                                    }
+                                    if (!wrote) {
+                                        finish(new Error('invoke 写入失败（' + name + '）：' + tried.join('；')));
+                                        return;
+                                    }
+                                    try { plus.android.invoke(writer, 'flush'); dlLog(tag, 'invoke flush 成功'); } catch (e) { dlLog(tag, 'invoke flush 失败：' + nativeErrText(e)); }
+                                    try { plus.android.invoke(writer, 'close'); dlLog(tag, 'invoke close 成功'); } catch (e) { dlLog(tag, 'invoke close 失败：' + nativeErrText(e)); }
+                                    entry.file(function (f) {
+                                        dlLog(tag, 'invoke 路径落盘大小=' + f.size + 'B，期望=' + payload.expected + 'B');
+                                        if (typeof payload.expected === 'number' && f.size !== payload.expected) {
+                                            finish(new Error('invoke 写入大小不符（' + name + '，' + f.size + '/' + payload.expected + '）：' + tried.join('；')));
+                                            return;
+                                        }
+                                        dlLog(tag, 'invoke 路径写入成功');
+                                        finish(null, { path: entry.fullPath, size: f.size, via: 'invoke' });
+                                    }, function (e) {
+                                        finish(new Error('invoke 路径读取落盘文件失败（' + name + '）：' + nativeErrText(e)));
+                                    });
+                                }
+                                writer.onerror = function (e) {
+                                    var errObj = (writer && writer.error) ? writer.error : e;
+                                    dlLog(tag, 'invoke 路径 onerror：' + nativeErrText(errObj));
+                                    finish(new Error('invoke 写入失败（' + name + '）：' + nativeErrText(errObj)));
+                                };
+                                writer.onwriteend = function () {
+                                    if (settled) return;
+                                    if (phase === 'truncate') { phase = 'write'; invokeWrite(); }
+                                };
+                                try {
+                                    writer.truncate(0);
+                                    truncTimer = setTimeout(function () {
+                                        if (phase === 'truncate') {
+                                            dlLog(tag, 'invoke 路径 truncate 无回调，直接写入');
+                                            phase = 'write';
+                                            invokeWrite();
+                                        }
+                                    }, 1500);
+                                } catch (e) {
+                                    dlLog(tag, 'invoke 路径 truncate 不可用：' + nativeErrText(e));
+                                    phase = 'write';
+                                    invokeWrite();
+                                }
+                            }, function (e) {
+                                finish(new Error('invoke 路径 createWriter 失败（' + name + '）：' + nativeErrText(e)));
+                            });
+                        } catch (e) {
+                            finish(new Error('invoke 路径异常（' + name + '）：' + nativeErrText(e)));
                         }
                     }
                 });
@@ -10907,12 +11110,172 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 });
             }
 
+            // ===== 保存失败诊断面板：完整日志可一键复制 =====
+            function _copyText(text) {
+                return new Promise(function (resolve) {
+                    try {
+                        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                            navigator.clipboard.writeText(text).then(function () { resolve(true); }, function () { resolve(_legacyCopyText(text)); });
+                            return;
+                        }
+                    } catch (e) {}
+                    resolve(_legacyCopyText(text));
+                });
+            }
+            function _legacyCopyText(text) {
+                try {
+                    var ta = document.createElement('textarea');
+                    ta.value = text;
+                    ta.style.position = 'fixed';
+                    ta.style.left = '-9999px';
+                    ta.style.top = '0';
+                    document.body.appendChild(ta);
+                    ta.focus();
+                    ta.select();
+                    var ok = document.execCommand('copy');
+                    ta.remove();
+                    return !!ok;
+                } catch (e) { return false; }
+            }
+            // 运行环境信息：用于判断 plus 运行时 / plus.io 是否真的可用（远程页面与原生注入）
+            function _diagEnvText() {
+                var lines = [];
+                try {
+                    lines.push('[env] url=' + String(location.href).slice(0, 160));
+                    lines.push('[env] protocol=' + location.protocol
+                        + '，plus=' + (window.plus ? 'yes' : 'no')
+                        + '，plus.io=' + (window.plus && plus.io ? 'yes' : 'no')
+                        + '，plus.android=' + (window.plus && plus.android ? 'yes' : 'no')
+                        + '，plus.share=' + (window.plus && plus.share ? 'yes' : 'no')
+                        + '，plus.downloader=' + (window.plus && plus.downloader ? 'yes' : 'no'));
+                    if (window.plus) {
+                        lines.push('[env] os=' + (plus.os ? (plus.os.name + ' ' + plus.os.version) : '未知'));
+                        try { lines.push('[env] _doc=' + (plus.io && plus.io.convertLocalFileSystemURL ? plus.io.convertLocalFileSystemURL('_doc') : 'n/a')); } catch (e) {}
+                        try { lines.push('[env] _downloads=' + (plus.io && plus.io.convertLocalFileSystemURL ? plus.io.convertLocalFileSystemURL('_downloads') : 'n/a')); } catch (e) {}
+                    }
+                } catch (e) {}
+                return lines.join('\n');
+            }
+            function _diagLogsText() {
+                try { return window.__suDumpDownloadLogs ? window.__suDumpDownloadLogs() : ''; } catch (e) { return ''; }
+            }
+            // 兜底：把诊断日志作为消息发到当前会话，用户长按气泡文本即可复制
+            function sendDiagnosticsToChat(text) {
+                try {
+                    var sid = currentChatId;
+                    if (!sid || !sessions[sid]) { showToast('请先进入任意会话，再点“发送到会话”'); return false; }
+                    var sess = sessions[sid];
+                    if (!Array.isArray(sess.messages)) sess.messages = [];
+                    var now = Date.now();
+                    sess.messages.push({ time: now, sender: 'me', text: text, success: true });
+                    sess.lastMessage = '[下载诊断]';
+                    sess.time = now;
+                    saveData({ immediate: true });
+                    renderChatMessages(sid, true);
+                    requestAnimationFrame(function () {
+                        try {
+                            var nodes = chatMessages.querySelectorAll('.msg');
+                            var last = nodes[nodes.length - 1];
+                            if (last) last.classList.add('diag');
+                        } catch (e) {}
+                    });
+                    showToast('已发送到当前会话，可长按文本复制');
+                    return true;
+                } catch (e) {
+                    showToast('发送失败：' + (e && e.message ? e.message : '未知错误'));
+                    return false;
+                }
+            }
+            // 诊断面板（失败自动弹 / “我的-下载诊断”手动打开共用）
+            function _openDiagPanel(titleText, hintText, bodyText) {
+                try {
+                    var old = document.getElementById('dlDiagModal');
+                    if (old) old.remove();
+                    var mask = document.createElement('div');
+                    mask.id = 'dlDiagModal';
+                    mask.className = 'dl-diag-mask';
+                    var panel = document.createElement('div');
+                    panel.className = 'dl-diag-panel';
+                    var title = document.createElement('div');
+                    title.className = 'dl-diag-title';
+                    title.textContent = titleText;
+                    var hint = document.createElement('div');
+                    hint.className = 'dl-diag-hint';
+                    hint.textContent = hintText;
+                    var ta = document.createElement('textarea');
+                    ta.className = 'dl-diag-text';
+                    ta.readOnly = true;
+                    ta.value = bodyText;
+                    var actions = document.createElement('div');
+                    actions.className = 'dl-diag-actions';
+                    var copyBtn = document.createElement('button');
+                    copyBtn.className = 'dl-diag-copy';
+                    copyBtn.textContent = '复制日志';
+                    var sendBtn = document.createElement('button');
+                    sendBtn.className = 'dl-diag-send';
+                    sendBtn.textContent = '发送到会话';
+                    var closeBtn = document.createElement('button');
+                    closeBtn.className = 'dl-diag-close';
+                    closeBtn.textContent = '关闭';
+                    actions.appendChild(copyBtn);
+                    actions.appendChild(sendBtn);
+                    actions.appendChild(closeBtn);
+                    panel.appendChild(title);
+                    panel.appendChild(hint);
+                    panel.appendChild(ta);
+                    panel.appendChild(actions);
+                    mask.appendChild(panel);
+                    document.body.appendChild(mask);
+                    copyBtn.addEventListener('click', function () {
+                        _copyText(bodyText).then(function (ok) {
+                            if (ok) {
+                                copyBtn.textContent = '已复制';
+                            } else {
+                                copyBtn.textContent = '复制不可用，请点“发送到会话”';
+                                setTimeout(function () { copyBtn.textContent = '复制日志'; }, 2600);
+                                return;
+                            }
+                            setTimeout(function () { copyBtn.textContent = '复制日志'; }, 1800);
+                        });
+                    });
+                    sendBtn.addEventListener('click', function () {
+                        if (sendDiagnosticsToChat(bodyText)) mask.remove();
+                    });
+                    closeBtn.addEventListener('click', function () { mask.remove(); });
+                    mask.addEventListener('click', function (e) { if (e.target === mask) mask.remove(); });
+                    // 方便用户手动全选复制
+                    setTimeout(function () { try { ta.focus(); ta.select(); } catch (e) {} }, 50);
+                    return true;
+                } catch (e) {
+                    console.warn('[download] 诊断面板显示失败:', e);
+                    return false;
+                }
+            }
+            function showDownloadDiagnostics(reason) {
+                var logs = _diagLogsText();
+                var text = _diagEnvText()
+                    + '\n\n===== 保存失败原因 =====\n' + reason
+                    + '\n\n===== 完整日志（[download]）=====\n' + (logs || '(无日志)');
+                return _openDiagPanel('保存失败诊断',
+                    '下一步：1）复制日志发给开发者；2）确认手机存储充足后重试；3）文本类文件已自动尝试“系统分享文本”。若仍失败，请把本页日志发回。',
+                    text);
+            }
+            function openDownloadDiagManually() {
+                var logs = _diagLogsText();
+                var text = _diagEnvText()
+                    + '\n\n===== 最近 [download] 日志 =====\n' + (logs || '暂无下载记录（触发一次保存/下载后再来查看）');
+                return _openDiagPanel('下载诊断',
+                    '点“复制日志”发给开发者；复制不可用时点“发送到会话”，到聊天里长按文本复制。',
+                    text);
+            }
+
             // ===== 多路径依次尝试保存 =====
             // 顺序：1) MediaStore+Native.js 流 → 2) plus.io FileWriter（公共→私有）
             //      → 3) plus.downloader（仅 http/https）→ 4) 系统分享/打开（交给用户选位置）
             // 任何一条路径真实落盘字节数 == 期望字节数才算成功；全部失败才提示失败。
             function saveInApp(source, name, okText) {
                 var expected = 0;
+                var _diagMime = '', _diagBin = '';
                 _dlAttempted = [];
                 _dlLastFail = '';
                 var isHttpSource = /^https?:/i.test(String(source));
@@ -10934,6 +11297,8 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     var decoded = decodeBase64ToBinaryString(data.b64);
                     expected = decoded.bin.length;
                     var mime = data.mime || 'application/octet-stream';
+                    _diagMime = mime;
+                    _diagBin = decoded.bin;
                     dlLog('orchestrator', '开始保存：' + name + '，期望 ' + expected + 'B，mime=' + mime);
                     return _tryDownloadPath('mediastore', function () {
                         return saveBase64ToPublicDownloads(data.b64, name, mime).then(function () {
@@ -10952,7 +11317,15 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                 });
                             }
                             return p3.then(function (r3) {
-                                if (r3) return { via: 'downloader', path: r3.path, isPublic: false };
+                                if (r3) {
+                                    // 用户可见的保存：拿到校验通过的文件后统一转系统分享/另存为
+                                    return _tryDownloadPath('share', function () {
+                                        return shareFileViaSystem(r3.path, name);
+                                    }).then(function (rs) {
+                                        if (rs) return { via: 'share', path: r3.path, isPublic: false };
+                                        return { via: 'downloader', path: r3.path, isPublic: false };
+                                    });
+                                }
                                 // 系统通道需要本地文件：复用 plus.io 私有目录产物
                                 if (r2 && r2.path) {
                                     return _tryDownloadPath('share', function () {
@@ -10986,7 +11359,25 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     dlLog('orchestrator', '全部失败：' + reason);
                     var tried = _dlAttempted.length ? ('已尝试 ' + _dlAttempted.length + ' 种保存方式') : '未找到可用的保存方式';
                     var last = _dlLastFail ? ('，最后失败：' + (_dlLastFail.length > 140 ? _dlLastFail.slice(0, 140) + '…' : _dlLastFail)) : '';
-                    showToast('❌ 保存失败：' + tried + last + '（目标：Download/SuChat/' + name + '；日志：控制台 [download] 或 __suDumpDownloadLogs()）');
+                    // 文本类内容：不依赖原生写文件，直接把文本交给系统分享（可选“保存到文件/笔记/邮件”）
+                    var textLike = /^text\//.test(_diagMime || '') || /\.(txt|json|md|csv|log|jsc|js|html|xml)$/i.test(name);
+                    if (!isHttpSource && textLike && _diagBin && window.plus && plus.share && typeof plus.share.sendWithSystem === 'function') {
+                        try {
+                            var content = _diagBin.slice(0, 180000);
+                            dlLog('share-text', '原生写入全部失败，改走系统文本分享，长度=' + content.length);
+                            plus.share.sendWithSystem({ type: 'text', content: content, title: name }, function () {
+                                dlLog('share-text', '系统文本分享已返回');
+                            }, function (e) {
+                                dlLog('share-text', '系统文本分享失败：' + nativeErrText(e));
+                            });
+                            showToast('✅ 已把文本内容交给系统分享，请选择“保存到文件/笔记”后另存');
+                            return true;
+                        } catch (e) {
+                            dlLog('share-text', '调用系统文本分享失败：' + nativeErrText(e));
+                        }
+                    }
+                    showDownloadDiagnostics(tried + last + '；目标=Download/SuChat/' + name);
+                    showToast('❌ 保存失败：' + tried + last + '（已弹出诊断面板，可复制日志）');
                     return false;
                 });
             }
