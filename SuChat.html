@@ -10393,8 +10393,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 return s;
             }
 
-            // Base64 → 二进制字符串（字符 0-255）。DataOutputStream.writeBytes 会按字节原样写出，
-            // 从而绕开 Native.js 把 Java byte[] 再传回 Java 方法时变成 null 的问题。
+            // Base64 → 二进制字符串（字符 0-255），同时保留规范化后的 Base64 供分块原生写入使用。
             function decodeBase64ToBinaryString(raw) {
                 var norm = normalizeBase64(raw);
                 if (!norm) throw new Error('文件数据为空或格式不受支持');
@@ -10404,89 +10403,87 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 return { bin: bin, norm: norm };
             }
 
-            // 写入输出流：把二进制字符串（每个字符 0-255）按 ISO-8859-1 原样写成字节
-            // 旧实现用 DataOutputStream.writeBytes(String)：在部分机型/WebView 的 Native.js 下
-            // 该方法不抛错但实际写出 0 字节，导致媒体库记录建成、文件却是 0B。
-            // 现改为 OutputStreamWriter(charset=ISO-8859-1)：Java String 参数桥接稳定，
-            // 且 ISO-8859-1 编码是“一字符一字节”，能字节级还原原始文件。
-            function writeBinaryToOutputStream(out, bin, norm) {
-                var CHUNK = 256 * 1024;
-                var started = false;
+            // 把原始字节按 UTF-8 解码成文本，并做“文本→UTF-8 字节”往返校验。
+            // 校验通过说明这份数据就是合法 UTF-8 文本，写回时按 UTF-8 编码即可字节级还原；
+            // 校验失败（图片/压缩包等二进制）返回 null，继续走字节流写入。
+            function textFromBinaryUtf8(bin) {
                 try {
-                    var OutputStreamWriter = plus.android.importClass('java.io.OutputStreamWriter');
-                    if (typeof OutputStreamWriter !== 'function') throw new Error('OutputStreamWriter 不可用');
-                    var writer = new OutputStreamWriter(out, 'ISO-8859-1');
-                    if (!writer) throw new Error('创建写入器失败');
-                    plus.android.importClass(writer);
-                    if (typeof writer.write !== 'function') throw new Error('写入器未桥接');
-                    started = true;
-                    var chunks = 0;
-                    for (var i = 0; i < bin.length; i += CHUNK) {
-                        writer.write(bin.slice(i, i + CHUNK));
-                        chunks++;
+                    if (typeof TextDecoder === 'undefined' || typeof TextEncoder === 'undefined') return null;
+                    var u8 = new Uint8Array(bin.length);
+                    for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i) & 0xff;
+                    var text = new TextDecoder('utf-8', { fatal: true }).decode(u8);
+                    var re = new TextEncoder().encode(text);
+                    if (re.length !== u8.length) return null;
+                    for (var j = 0; j < u8.length; j++) {
+                        if (re[j] !== u8[j]) return null;
                     }
-                    writer.flush();
-                    writer.close(); // 同时关闭底层输出流
-                    dlLog('write', 'OutputStreamWriter 成功：' + chunks + ' 块 / ' + bin.length + ' 字符');
-                    return 'OutputStreamWriter';
+                    return text;
                 } catch (e) {
-                    // 已经写入了一部分就不能换第二种方式重写（会叠内容），直接报错交给上层清理
-                    if (started) {
-                        dlLog('write', 'OutputStreamWriter 写入中断：' + normalizeNativeError(e));
-                        throw new Error('写入字节失败（' + normalizeNativeError(e) + '）');
-                    }
-                    dlLog('write', 'OutputStreamWriter 不可用：' + normalizeNativeError(e));
+                    return null;
                 }
-                // 兜底 1：String.getBytes(ISO-8859-1) → out.write(byte[])
-                var bytesWritten = false;
+            }
+
+            // 写入输出流：把原始字节分块写入 Java OutputStream。
+            // 关键限制：Native.js 单次桥接的字节流约 10KB，超过会静默返回 null 或写出 0 字节
+            // （日志里的“成功但落盘 0B”即由此产生）。因此：
+            //   1) 绝不能把整份 Base64 一次 decode（返回 null）；
+            //   2) 也不能一次 write(String)（字符串会被按 UTF-8 重编码，长度对不上）。
+            // 这里按 2048 个 Base64 字符（≈1.5KB 原始字节）切块，逐块 decode 成 Java byte[] 后写出。
+            // 块大小刻意低于实测的 4KB 门槛，兼容各系统版本的桥接差异。
+            var NATIVE_WRITE_CHUNK = 2048;
+            function _writeJavaBytes(out, bytes, mode) {
+                if (mode === 'range') { out.write(bytes, 0, bytes.length); return; }
+                if (mode === 'invoke') { plus.android.invoke(out, 'write', bytes); return; }
+                out.write(bytes);
+            }
+            function _closeJavaOutputStream(out) {
                 try {
-                    var JString = plus.android.importClass('java.lang.String');
-                    var js = new JString(bin);
-                    if (js && typeof js.getBytes === 'function') {
-                        var bytes = js.getBytes('ISO-8859-1');
-                        if (bytes) {
-                            out.write(bytes);
-                            out.flush();
-                            out.close();
-                            bytesWritten = true;
-                        }
-                    }
-                } catch (e2) { bytesWritten = false; }
-                if (bytesWritten) {
-                    dlLog('write', 'String.getBytes + out.write 成功');
-                    return 'String.getBytes';
-                }
-                dlLog('write', 'String.getBytes 方式失败，继续尝试 DataOutputStream');
-                // 兜底 2：DataOutputStream.writeBytes（历史上可能写出 0 字节，仅作最后尝试，上层会校验大小）
-                var dos = null;
+                    if (typeof out.flush === 'function') out.flush();
+                    else if (plus.android.invoke) plus.android.invoke(out, 'flush');
+                } catch (e) { dlLog('write', 'flush 失败：' + normalizeNativeError(e)); }
                 try {
-                    var DataOutputStream = plus.android.importClass('java.io.DataOutputStream');
-                    if (typeof DataOutputStream === 'function') {
-                        dos = new DataOutputStream(out);
-                        plus.android.importClass(dos);
-                    }
-                } catch (e3) { dos = null; }
-                if (dos && typeof dos.writeBytes === 'function') {
-                    dos.writeBytes(bin);
-                    dos.flush();
-                    dos.close();
-                    dlLog('write', 'DataOutputStream.writeBytes 调用完成（大小待上层校验）');
-                    return 'DataOutputStream.writeBytes';
+                    if (typeof out.close === 'function') out.close();
+                    else if (plus.android.invoke) plus.android.invoke(out, 'close');
+                } catch (e2) { dlLog('write', 'close 失败：' + normalizeNativeError(e2)); }
+            }
+            function writeBinaryToOutputStream(out, bin, norm) {
+                if (!window.plus || !plus.android) throw new Error('Native.js 不可用');
+                if (typeof out.write !== 'function') {
+                    try { plus.android.importClass(out); } catch (e) {}
                 }
+                if (typeof out.write !== 'function') throw new Error('输出流未桥接 write 方法');
                 var Base64 = plus.android.importClass('android.util.Base64');
                 if (!Base64 || typeof Base64.decode !== 'function') throw new Error('Base64 接口不可用');
-                var rawBytes = Base64.decode(norm, 0);
-                if (!rawBytes) throw new Error('文件数据解码为空');
-                try {
-                    out.write(rawBytes);
-                    out.flush();
-                    out.close();
-                    dlLog('write', 'Base64.decode + out.write 成功');
-                } catch (e4) {
-                    dlLog('write', 'Base64.decode + out.write 失败：' + normalizeNativeError(e4));
-                    throw new Error('无法写入字节数据（' + normalizeNativeError(e4) + '）');
+                var mode = '';
+                var chunks = 0;
+                for (var i = 0; i < norm.length; i += NATIVE_WRITE_CHUNK) {
+                    var part = norm.slice(i, i + NATIVE_WRITE_CHUNK);
+                    var bytes = Base64.decode(part, 0);
+                    if (!bytes || typeof bytes.length !== 'number' || !bytes.length) {
+                        throw new Error('第 ' + (chunks + 1) + ' 块 Base64.decode 返回空（Native.js 传输长度限制）');
+                    }
+                    if (!mode) {
+                        // 首块探测哪种调用方式可用，后续沿用，避免重复写入
+                        var lastErr = null;
+                        var modes = ['direct', 'range', 'invoke'];
+                        for (var m = 0; m < modes.length; m++) {
+                            try {
+                                _writeJavaBytes(out, bytes, modes[m]);
+                                mode = modes[m];
+                                break;
+                            } catch (e2) { lastErr = e2; }
+                        }
+                        if (!mode) throw new Error('写入首块失败：' + normalizeNativeError(lastErr));
+                        dlLog('write', '首块写入方式=' + mode + '，块大小=' + bytes.length + 'B');
+                    } else {
+                        _writeJavaBytes(out, bytes, mode);
+                    }
+                    chunks++;
                 }
-                return 'Base64.decode';
+                if (!chunks) throw new Error('文件数据为空');
+                _closeJavaOutputStream(out);
+                dlLog('write', '分块原生写入成功：' + chunks + ' 块 / ' + bin.length + 'B，方式=' + mode);
+                return 'OutputStream.write(byte[])';
             }
 
             // 读取媒体库条目当前的字节数（-1 表示当前环境拿不到，不做强校验）
@@ -10694,12 +10691,13 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
             }
 
             // 路径 2：plus.io FileEntry / FileWriter
-            // 5+ 各版本对 FileWriter.write 的入参支持不一致，这里依次尝试：
-            //   1) Blob → 2) ArrayBuffer → 3) Uint8Array → 4) ISO-8859-1 纯文本字符串（1 字符 = 1 字节）
-            // 每种入参都独立记录“失败原因（name/message/code）”与“落盘字节数”，成功判据一律是
+            // plus.io 的 FileWriter.write 官方只接受 DOMString（按 UTF-8 编码落盘），
+            // Blob/ArrayBuffer/Uint8Array 会同步抛错。因此合法 UTF-8 文本优先写真实文本
+            // （往返校验保证字节数精确还原），其余入参仅作为兼容旧运行时的兜底。
+            // 每种入参都记录“失败原因”与“落盘字节数”，成功判据一律是
             // entry.file() 返回的 size === 期望字节数。
-            var PLUS_IO_WRITE_TYPES = ['blob', 'arraybuffer', 'uint8array', 'latin1'];
-            var PLUS_IO_TYPE_LABEL = { blob: 'Blob', arraybuffer: 'ArrayBuffer', uint8array: 'Uint8Array', latin1: 'ISO-8859-1字符串' };
+            var PLUS_IO_WRITE_TYPES = ['utf8text', 'blob', 'arraybuffer', 'uint8array', 'latin1'];
+            var PLUS_IO_TYPE_LABEL = { utf8text: 'UTF-8文本', blob: 'Blob', arraybuffer: 'ArrayBuffer', uint8array: 'Uint8Array', latin1: 'ISO-8859-1字符串' };
 
             function _plusIoAbsPath(p) {
                 try {
@@ -10708,6 +10706,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 return p;
             }
             function _plusIoDataFor(type, payload) {
+                if (type === 'utf8text') return payload.text;
                 if (type === 'blob') return payload.blob;
                 if (type === 'arraybuffer') return payload.buffer;
                 if (type === 'uint8array') return payload.u8;
@@ -10750,7 +10749,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     function attempt(entry, idx, tried) {
                         if (settled) return;
                         if (idx >= PLUS_IO_WRITE_TYPES.length) {
-                            // 四种入参都在同一处失败 → 说明写入器桥接本身有问题，改用 plus.android.invoke 显式调用 Java 方法
+                            // 以上入参都在同一处失败 → 说明写入器桥接本身有问题，改用 plus.android.invoke 显式调用 Java 方法
                             tryInvokeAttempt(entry, tried);
                             return;
                         }
@@ -10995,6 +10994,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     buffer: u8.buffer,
                     u8: u8,
                     bin: bin,
+                    text: textFromBinaryUtf8(bin),
                     expected: expected
                 };
                 var hasPublic = window.plus && plus.io && typeof plus.io.PUBLIC_DOWNLOADS !== 'undefined';
@@ -11295,6 +11295,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         });
                     }
                     var decoded = decodeBase64ToBinaryString(data.b64);
+                    // atob 得到的二进制字符串每个字符就是一个字节，所以 bin.length 即真实字节数
                     expected = decoded.bin.length;
                     var mime = data.mime || 'application/octet-stream';
                     _diagMime = mime;
@@ -11361,9 +11362,10 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     var last = _dlLastFail ? ('，最后失败：' + (_dlLastFail.length > 140 ? _dlLastFail.slice(0, 140) + '…' : _dlLastFail)) : '';
                     // 文本类内容：不依赖原生写文件，直接把文本交给系统分享（可选“保存到文件/笔记/邮件”）
                     var textLike = /^text\//.test(_diagMime || '') || /\.(txt|json|md|csv|log|jsc|js|html|xml)$/i.test(name);
-                    if (!isHttpSource && textLike && _diagBin && window.plus && plus.share && typeof plus.share.sendWithSystem === 'function') {
+                    var fallbackText = _diagBin ? textFromBinaryUtf8(_diagBin) : null;
+                    if (!isHttpSource && textLike && fallbackText !== null && window.plus && plus.share && typeof plus.share.sendWithSystem === 'function') {
                         try {
-                            var content = _diagBin.slice(0, 180000);
+                            var content = fallbackText.slice(0, 180000);
                             dlLog('share-text', '原生写入全部失败，改走系统文本分享，长度=' + content.length);
                             plus.share.sendWithSystem({ type: 'text', content: content, title: name }, function () {
                                 dlLog('share-text', '系统文本分享已返回');
