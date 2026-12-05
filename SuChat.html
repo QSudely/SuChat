@@ -10214,11 +10214,61 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 });
             }
 
+            // plus.io / 原生错误码对照（HTML5+ FileError）
+            var PLUS_IO_ERR_NAMES = {
+                1: 'NOT_FOUND_ERR(路径不存在)',
+                2: 'SECURITY_ERR(无权限)',
+                3: 'ABORT_ERR',
+                4: 'NOT_READABLE_ERR(不可读)',
+                5: 'ENCODING_ERR(编码错误)',
+                6: 'NO_MODIFICATION_ALLOWED_ERR(只读)',
+                7: 'INVALID_STATE_ERR',
+                8: 'SYNTAX_ERR',
+                9: 'INVALID_MODIFICATION_ERR',
+                10: 'QUOTA_EXCEEDED_ERR(空间不足)',
+                11: 'TYPE_MISMATCH_ERR(入参类型不支持)',
+                12: 'PATH_EXISTS_ERR'
+            };
+            function ioErrName(code) {
+                var n = PLUS_IO_ERR_NAMES[code];
+                return n ? (code + '(' + n + ')') : String(code);
+            }
+            // 详细错误文本（日志用）：保留 name / message / code，避免只剩“未知错误”
+            function nativeErrText(e) {
+                if (e === null || typeof e === 'undefined') return '空错误对象';
+                if (typeof e === 'string') return e;
+                var parts = [];
+                try { if (e.name) parts.push('name=' + e.name); } catch (x) {}
+                try { if (e.message) parts.push('message=' + e.message); } catch (x) {}
+                try {
+                    if (typeof e.code !== 'undefined' && e.code !== null) parts.push('code=' + ioErrName(e.code));
+                    else if (typeof e.fsErrorCode !== 'undefined' && e.fsErrorCode !== null) parts.push('fsErrorCode=' + ioErrName(e.fsErrorCode));
+                } catch (x) {}
+                if (parts.length) return parts.join('，');
+                var s = '';
+                try { s = String(e); } catch (x) {}
+                return (s && s !== '[object Object]') ? s : '未知错误（对象无可读字段）';
+            }
+            // plus.io 错误分类：让用户一眼看出是“无权限”还是“路径不存在”
+            function ioErrCategory(e) {
+                var code = null;
+                try { if (e && typeof e.code !== 'undefined') code = e.code; } catch (x) {}
+                if (code === 2) return '无权限';
+                if (code === 1) return '路径不存在';
+                if (code === 10) return '空间不足';
+                if (code === 11) return '入参类型不支持';
+                return '其他错误';
+            }
+
             // Native.js 错误归一化：避免 "xxx is not a function" 这类开发期错误直接暴露给用户
             function normalizeNativeError(e) {
                 var msg = (e && e.message) ? String(e.message) : String(e == null ? '' : e);
                 msg = msg.replace(/^Error:\s*/, '').trim();
-                if (!msg || msg === '[object Object]') return '未知错误';
+                if (!msg || msg === '[object Object]') {
+                    // 没有 message 时尽量给出错误码，而不是笼统的“未知错误”
+                    try { if (e && typeof e.code !== 'undefined') return '系统接口错误（code=' + ioErrName(e.code) + '）'; } catch (x) {}
+                    return '未知错误';
+                }
                 if (/is not a function|not a function|undefined is not an object|has no method|method not found/i.test(msg)) {
                     return '系统接口调用失败（方法未桥接）';
                 }
@@ -10546,86 +10596,190 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 });
             }
 
-            // 路径 2：plus.io FileEntry / FileWriter 写 Blob
-            // 先试公共下载目录（PUBLIC_DOWNLOADS），不可用再写应用私有目录（PRIVATE_DOC）；
-            // 成功标准同样是 entry.file() 拿到的真实 size == 期望字节数。
+            // 路径 2：plus.io FileEntry / FileWriter
+            // 5+ 各版本对 FileWriter.write 的入参支持不一致，这里依次尝试：
+            //   1) Blob → 2) ArrayBuffer → 3) Uint8Array → 4) ISO-8859-1 纯文本字符串（1 字符 = 1 字节）
+            // 每种入参都独立记录“失败原因（name/message/code）”与“落盘字节数”，成功判据一律是
+            // entry.file() 返回的 size === 期望字节数。
+            var PLUS_IO_WRITE_TYPES = ['blob', 'arraybuffer', 'uint8array', 'latin1'];
+            var PLUS_IO_TYPE_LABEL = { blob: 'Blob', arraybuffer: 'ArrayBuffer', uint8array: 'Uint8Array', latin1: 'ISO-8859-1字符串' };
+
+            function _plusIoAbsPath(p) {
+                try {
+                    if (plus.io && typeof plus.io.convertLocalFileSystemURL === 'function') return plus.io.convertLocalFileSystemURL(p);
+                } catch (e) {}
+                return p;
+            }
+            function _plusIoDataFor(type, payload) {
+                if (type === 'blob') return payload.blob;
+                if (type === 'arraybuffer') return payload.buffer;
+                if (type === 'uint8array') return payload.u8;
+                if (type === 'latin1') return payload.bin;
+                return null;
+            }
+
             function plusIoWriteToFs(fsType, tag, payload, name) {
                 return new Promise(function (resolve, reject) {
                     if (!window.plus || !plus.io || typeof plus.io.requestFileSystem !== 'function') {
                         reject(new Error('plus.io 不可用')); return;
                     }
                     var settled = false;
-                    var timer = setTimeout(function () { finish(new Error('写入超时（20s）')); }, 20000);
+                    var timer = setTimeout(function () { finish(new Error('写入超时（30s，目标=' + name + '）')); }, 30000);
                     function finish(err, res) {
                         if (settled) return;
                         settled = true;
                         clearTimeout(timer);
                         if (err) reject(err); else resolve(res);
                     }
+                    function failFs(stage, e) {
+                        var cat = ioErrCategory(e);
+                        dlLog(tag, stage + ' 失败：' + nativeErrText(e) + '，分类=' + cat + '，目标=' + name);
+                        var err = new Error(stage + '（' + name + '）失败（' + cat + '）：' + nativeErrText(e));
+                        try { err.code = (e && e.code); } catch (x) {}
+                        finish(err);
+                    }
                     plus.io.requestFileSystem(fsType, function (fs) {
-                        dlLog(tag, 'requestFileSystem 成功，root=' + (fs && fs.root ? fs.root.fullPath : '?'));
+                        var rootPath = (fs && fs.root ? fs.root.fullPath : '?');
+                        dlLog(tag, '目录解析成功，root=' + rootPath + '（绝对路径=' + _plusIoAbsPath(rootPath) + '）');
                         fs.root.getDirectory('SuChat', { create: true, exclusive: false }, function (dir) {
-                            dlLog(tag, '目录就绪：' + dir.fullPath);
+                            dlLog(tag, '子目录就绪：' + dir.fullPath + '（绝对路径=' + _plusIoAbsPath(dir.fullPath) + '）');
                             dir.getFile(name, { create: true, exclusive: false }, function (entry) {
-                                dlLog(tag, '文件就绪：' + entry.fullPath);
-                                entry.createWriter(function (writer) {
-                                    var phase = 'truncate';
-                                    var wrote = false;
-                                    var truncTimer = 0;
-                                    function writeNow() {
-                                        if (wrote) return;
-                                        wrote = true;
-                                        phase = 'write';
-                                        try {
-                                            dlLog(tag, '写入 ' + payload.blob.size + 'B（Blob）');
-                                            writer.write(payload.blob);
-                                            return;
-                                        } catch (e) {
-                                            dlLog(tag, 'write(Blob) 抛错，改试 ArrayBuffer：' + normalizeNativeError(e));
-                                        }
-                                        try {
-                                            writer.write(payload.buffer);
-                                        } catch (e2) {
-                                            finish(new Error('writer.write 失败：' + normalizeNativeError(e2)));
-                                        }
+                                dlLog(tag, '目标文件：' + entry.fullPath + '（绝对路径=' + _plusIoAbsPath(entry.fullPath) + '）');
+                                attempt(entry, 0, []);
+                            }, function (e) { failFs('getFile', e); });
+                        }, function (e) { failFs('getDirectory(SuChat)', e); });
+                    }, function (e) { failFs('requestFileSystem', e); });
+
+                    function attempt(entry, idx, tried) {
+                        if (settled) return;
+                        if (idx >= PLUS_IO_WRITE_TYPES.length) {
+                            finish(new Error('四种入参均写入失败（' + name + '）：' + tried.join('；')));
+                            return;
+                        }
+                        var type = PLUS_IO_WRITE_TYPES[idx];
+                        var label = PLUS_IO_TYPE_LABEL[type] || type;
+                        var onWriterOk = function (writer) {
+                            var phase = 'truncate';
+                            var wrote = false;
+                            var truncTimer = 0;
+                            var attemptTimer = 0;
+                            var data = null;
+                            try { data = _plusIoDataFor(type, payload); } catch (e) { data = null; }
+                            function clearTimers() {
+                                if (truncTimer) { clearTimeout(truncTimer); truncTimer = 0; }
+                                if (attemptTimer) { clearTimeout(attemptTimer); attemptTimer = 0; }
+                            }
+                            function next(reason) {
+                                if (settled) return;
+                                clearTimers();
+                                tried.push(label + '→' + reason);
+                                dlLog(tag, '入参[' + label + '] 失败：' + reason + '，改试下一种入参');
+                                try { writer.onerror = null; writer.onwriteend = null; } catch (x) {}
+                                attempt(entry, idx + 1, tried);
+                            }
+                            if (!data) { next('入参构造失败'); return; }
+                            function writeNow() {
+                                if (wrote) return;
+                                wrote = true;
+                                phase = 'write';
+                                try {
+                                    dlLog(tag, '入参[' + label + '] 开始写入 ' + payload.expected + 'B');
+                                    writer.write(data);
+                                } catch (e) {
+                                    next('同步抛错：' + nativeErrText(e));
+                                    return;
+                                }
+                                // 个别实现既不回调 writeend 也不触发 error，8s 后换下一种入参
+                                attemptTimer = setTimeout(function () {
+                                    if (phase === 'write') next('8s 未收到写入回调');
+                                }, 8000);
+                            }
+                            writer.onerror = function (e) {
+                                // 有些实现把真实错误放在 writer.error
+                                var errObj = (writer && writer.error) ? writer.error : e;
+                                next('onerror：' + nativeErrText(errObj));
+                            };
+                            writer.onwriteend = function () {
+                                if (settled) return;
+                                if (phase === 'truncate') {
+                                    if (truncTimer) { clearTimeout(truncTimer); truncTimer = 0; }
+                                    writeNow();
+                                    return;
+                                }
+                                if (phase !== 'write') return;
+                                phase = 'verify';
+                                if (attemptTimer) { clearTimeout(attemptTimer); attemptTimer = 0; }
+                                entry.file(function (f) {
+                                    dlLog(tag, '入参[' + label + '] 落盘大小=' + f.size + 'B，期望=' + payload.expected + 'B');
+                                    if (typeof payload.expected === 'number' && f.size !== payload.expected) {
+                                        next('大小不符（' + f.size + '/' + payload.expected + '）');
+                                        return;
                                     }
-                                    writer.onerror = function (e) {
-                                        dlLog(tag, 'writer.onerror：' + normalizeNativeError(e));
-                                        finish(new Error('写入失败：' + normalizeNativeError(e)));
-                                    };
-                                    writer.onwriteend = function () {
-                                        if (phase === 'truncate') {
-                                            if (truncTimer) { clearTimeout(truncTimer); truncTimer = 0; }
-                                            writeNow();
-                                            return;
-                                        }
-                                        if (phase !== 'write') return;
-                                        phase = 'verify';
-                                        dlLog(tag, 'writeend，writer.length=' + writer.length);
-                                        entry.file(function (f) {
-                                            dlLog(tag, '落盘大小=' + f.size + 'B');
-                                            finish(null, { path: entry.fullPath, size: f.size });
-                                        }, function (e) {
-                                            finish(new Error('读取落盘文件失败：' + normalizeNativeError(e)));
-                                        });
-                                    };
-                                    try {
-                                        writer.truncate(0);
-                                        // 个别实现 truncate 不回调 writeend，1.5s 后直接写
-                                        truncTimer = setTimeout(function () {
-                                            if (phase === 'truncate') {
-                                                dlLog(tag, 'truncate 无回调，直接写入');
-                                                writeNow();
-                                            }
-                                        }, 1500);
-                                    } catch (e) {
-                                        dlLog(tag, 'truncate 不可用，直接写入：' + normalizeNativeError(e));
+                                    dlLog(tag, '入参[' + label + '] 写入成功');
+                                    finish(null, { path: entry.fullPath, size: f.size, via: type });
+                                }, function (e) { next('读取落盘文件失败：' + nativeErrText(e)); });
+                            };
+                            try {
+                                writer.truncate(0);
+                                // 个别实现 truncate 不回调 writeend，1.5s 后直接写
+                                truncTimer = setTimeout(function () {
+                                    if (phase === 'truncate') {
+                                        dlLog(tag, 'truncate 无回调，直接写入');
                                         writeNow();
                                     }
-                                }, function (e) { finish(new Error('createWriter 失败：' + normalizeNativeError(e))); });
-                            }, function (e) { finish(new Error('getFile 失败：' + normalizeNativeError(e))); });
-                        }, function (e) { finish(new Error('getDirectory 失败：' + normalizeNativeError(e))); });
-                    }, function (e) { finish(new Error('requestFileSystem 失败：' + normalizeNativeError(e))); });
+                                }, 1500);
+                            } catch (e) {
+                                dlLog(tag, 'truncate 不可用，直接写入：' + nativeErrText(e));
+                                writeNow();
+                            }
+                        };
+                        var onWriterFail = function (e) {
+                            if (settled) return;
+                            var reason = 'createWriter 失败：' + nativeErrText(e);
+                            tried.push(label + '→' + reason);
+                            dlLog(tag, '入参[' + label + '] ' + reason);
+                            attempt(entry, idx + 1, tried);
+                        };
+                        try {
+                            entry.createWriter(onWriterOk, onWriterFail);
+                        } catch (e) {
+                            if (settled) return;
+                            var reason2 = 'createWriter 同步抛错：' + nativeErrText(e);
+                            tried.push(label + '→' + reason2);
+                            dlLog(tag, '入参[' + label + '] ' + reason2);
+                            attempt(entry, idx + 1, tried);
+                        }
+                    }
+                });
+            }
+
+            // 兜底：Native.js 直接写应用私有目录（不需要存储权限），供系统分享/另存为使用
+            function writePrivateFileByNative(decoded, name) {
+                return new Promise(function (resolve, reject) {
+                    try {
+                        if (!window.plus || !plus.android) { reject(new Error('Native.js 不可用')); return; }
+                        var main = plus.android.runtimeMainActivity();
+                        var File = plus.android.importClass('java.io.File');
+                        var FileOutputStream = plus.android.importClass('java.io.FileOutputStream');
+                        if (!main || typeof main.getFilesDir !== 'function') { reject(new Error('getFilesDir 不可用')); return; }
+                        var dir = new File(main.getFilesDir(), 'SuChat');
+                        plus.android.importClass(dir);
+                        if (typeof dir.exists === 'function' && !dir.exists()) dir.mkdirs();
+                        var target = new File(dir, name);
+                        var fos = new FileOutputStream(target);
+                        var used = writeBinaryToOutputStream(fos, decoded.bin, decoded.norm);
+                        plus.android.importClass(target);
+                        var abs = (typeof target.getAbsolutePath === 'function') ? target.getAbsolutePath() : String(target);
+                        var len = (typeof target.length === 'function') ? target.length() : -1;
+                        dlLog('plusio-native', '写入方式=' + used + '，路径=' + abs + '，落盘=' + len + 'B');
+                        if (len !== decoded.bin.length) {
+                            reject(new Error('私有目录写入大小不符（' + name + '，' + len + '/' + decoded.bin.length + '）'));
+                            return;
+                        }
+                        resolve({ path: abs, size: len });
+                    } catch (e) {
+                        reject(new Error('Native.js 私有目录写入失败（' + name + '）：' + nativeErrText(e)));
+                    }
                 });
             }
 
@@ -10635,26 +10789,63 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i) & 0xff;
                 var payload = {
                     blob: new Blob([u8], { type: mime || 'application/octet-stream' }),
-                    buffer: u8.buffer
+                    buffer: u8.buffer,
+                    u8: u8,
+                    bin: bin,
+                    expected: expected
                 };
                 var hasPublic = window.plus && plus.io && typeof plus.io.PUBLIC_DOWNLOADS !== 'undefined';
                 var hasPrivate = window.plus && plus.io && typeof plus.io.PRIVATE_DOC !== 'undefined';
-                var pubTry = hasPublic
-                    ? plusIoWriteToFs(plus.io.PUBLIC_DOWNLOADS, 'plusio-public', payload, name)
-                    : Promise.reject(new Error('PUBLIC_DOWNLOADS 不可用'));
-                return pubTry.then(function (r) {
-                    if (typeof expected === 'number' && r.size !== expected) {
-                        throw new Error('落盘大小不符（' + r.size + '/' + expected + '）');
-                    }
-                    return { path: r.path, isPublic: true };
-                }).catch(function (e1) {
-                    dlLog('plusio', '公共下载目录不可用：' + normalizeNativeError(e1) + '，改试应用私有目录');
-                    if (!hasPrivate) return Promise.reject(new Error('plus.io 文件系统不可用'));
-                    return plusIoWriteToFs(plus.io.PRIVATE_DOC, 'plusio-private', payload, name).then(function (r) {
+                // 写公共目录前确认权限：Android 9 及以下需要 WRITE_EXTERNAL_STORAGE
+                var verNum = 0;
+                try { verNum = parseInt((plus.os && plus.os.version) || '0', 10) || 0; } catch (e) { verNum = 0; }
+                var needPerm = verNum > 0 && verNum <= 9;
+                var permit = Promise.resolve(true);
+                if (needPerm && typeof ensureLegacyWritePermission === 'function') {
+                    dlLog('plusio', 'Android ' + verNum + '：先申请存储权限（公共下载目录需要）');
+                    permit = ensureLegacyWritePermission().then(function (ok) {
+                        dlLog('plusio', '存储权限申请结果=' + ok);
+                        return true; // 即使未授权也继续，让 requestFileSystem 返回真实错误码
+                    }).catch(function () { return true; });
+                }
+                return permit.then(function () {
+                    var pubTry = hasPublic
+                        ? plusIoWriteToFs(plus.io.PUBLIC_DOWNLOADS, 'plusio-public', payload, name)
+                        : Promise.reject(new Error('PUBLIC_DOWNLOADS 不可用'));
+                    return pubTry.then(function (r) {
                         if (typeof expected === 'number' && r.size !== expected) {
-                            throw new Error('私有目录落盘大小不符（' + r.size + '/' + expected + '）');
+                            throw new Error('落盘大小不符（' + r.size + '/' + expected + '）');
                         }
-                        return { path: r.path, isPublic: false };
+                        dlLog('plusio', '公共下载目录写入成功：' + _plusIoAbsPath(r.path) + '，入参=' + r.via);
+                        return { path: r.path, isPublic: true, via: r.via };
+                    }).catch(function (e1) {
+                        dlLog('plusio', '公共下载目录失败（' + ioErrCategory(e1) + '）：' + nativeErrText(e1) + '，改试应用私有目录');
+                        var privTry = hasPrivate
+                            ? plusIoWriteToFs(plus.io.PRIVATE_DOC, 'plusio-private', payload, name)
+                            : Promise.reject(new Error('PRIVATE_DOC 不可用'));
+                        return privTry.then(function (r) {
+                            if (typeof expected === 'number' && r.size !== expected) {
+                                throw new Error('私有目录落盘大小不符（' + r.size + '/' + expected + '）');
+                            }
+                            dlLog('plusio', '私有目录写入成功：' + _plusIoAbsPath(r.path) + '，入参=' + r.via);
+                            return { path: r.path, isPublic: false, via: r.via };
+                        }).catch(function (e2) {
+                            dlLog('plusio', '私有目录写入失败（' + ioErrCategory(e2) + '）：' + nativeErrText(e2) + '，改试 Native.js 私有目录');
+                            // 最后仍要产出一个本地文件，才能进入“系统分享/另存为”
+                            return writePrivateFileByNative(decoded, name).then(function (r3) {
+                                dlLog('plusio', 'Native.js 私有目录写入成功：' + r3.path);
+                                return { path: r3.path, isPublic: false, via: 'native' };
+                            }).catch(function (e3) {
+                                // 汇总三段真实原因（分类 + 错误码 + 简要消息），保证失败提示里能看到“哪条路、什么错”
+                                var brief = function (e) {
+                                    if (!e) return '空错误';
+                                    var code = (typeof e.code !== 'undefined' && e.code !== null) ? (' code=' + ioErrName(e.code)) : '';
+                                    var msg = e.message ? String(e.message) : '';
+                                    return ioErrCategory(e) + code + (msg ? '：' + msg : '');
+                                };
+                                throw new Error('公共[' + brief(e1) + ']；私有[' + brief(e2) + ']；Native[' + brief(e3) + ']');
+                            });
+                        });
                     });
                 });
             }
@@ -10673,15 +10864,15 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         dlLog('share', '调用系统分享（另存为）：' + abs);
                         try {
                             plus.share.sendWithSystem({ type: 'file', filePaths: [abs], content: name }, function () {
-                                dlLog('share', '系统分享面板已返回');
+                                dlLog('share', '系统分享面板已返回，文件=' + abs);
                                 resolve({ path: abs, handedToSystem: true });
                             }, function (e) {
-                                dlLog('share', '系统分享失败：' + normalizeNativeError(e));
-                                reject(new Error('系统分享失败：' + normalizeNativeError(e)));
+                                dlLog('share', '系统分享失败（' + name + '）：' + nativeErrText(e));
+                                reject(new Error('系统分享失败（' + name + '）：' + nativeErrText(e)));
                             });
                             return;
                         } catch (e) {
-                            dlLog('share', '调用系统分享抛错：' + normalizeNativeError(e));
+                            dlLog('share', '调用系统分享抛错：' + nativeErrText(e));
                         }
                     }
                     if (plus.runtime && typeof plus.runtime.openFile === 'function') {
@@ -10689,11 +10880,11 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         plus.runtime.openFile(abs, function () {
                             resolve({ path: abs, handedToSystem: true });
                         }, function (e) {
-                            reject(new Error('系统打开失败：' + normalizeNativeError(e)));
+                            reject(new Error('系统打开失败（' + abs + '）：' + nativeErrText(e)));
                         });
                         return;
                     }
-                    reject(new Error('系统分享/打开接口不可用'));
+                    reject(new Error('系统分享/打开接口不可用（' + abs + '）'));
                 });
             }
 
@@ -10794,8 +10985,8 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     var reason = normalizeNativeError(err);
                     dlLog('orchestrator', '全部失败：' + reason);
                     var tried = _dlAttempted.length ? ('已尝试 ' + _dlAttempted.length + ' 种保存方式') : '未找到可用的保存方式';
-                    var last = _dlLastFail ? ('，最后失败：' + _dlLastFail) : '';
-                    showToast('❌ 保存失败：' + tried + last + '（诊断日志：控制台 [download] / __suDumpDownloadLogs()）');
+                    var last = _dlLastFail ? ('，最后失败：' + (_dlLastFail.length > 140 ? _dlLastFail.slice(0, 140) + '…' : _dlLastFail)) : '';
+                    showToast('❌ 保存失败：' + tried + last + '（目标：Download/SuChat/' + name + '；日志：控制台 [download] 或 __suDumpDownloadLogs()）');
                     return false;
                 });
             }
