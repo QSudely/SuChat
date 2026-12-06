@@ -3974,6 +3974,88 @@
             flex-shrink: 0;
             font-variant-numeric: tabular-nums;
         }
+        .dl-progress-modal .dlp-actions {
+            display: flex;
+            gap: 8px;
+            margin-top: 16px;
+            justify-content: flex-end;
+        }
+        .dl-progress-modal .dlp-btn {
+            padding: 7px 18px;
+            border-radius: 8px;
+            border: none;
+            font-size: 13px;
+            cursor: pointer;
+            font-family: inherit;
+            font-weight: 500;
+            transition: background 0.18s, opacity 0.18s;
+        }
+        .dl-progress-modal .dlp-btn:active { transform: scale(0.97); }
+        .dl-progress-modal .dlp-bg {
+            background: var(--c-bg-hover);
+            color: var(--c-text-2);
+        }
+        .dl-progress-modal .dlp-cancel {
+            background: var(--c-danger);
+            color: #fff;
+        }
+
+        /* ===== 文件消息下方的后台下载进度 ===== */
+        .dl-inline {
+            margin-top: 6px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 5px 6px 5px 10px;
+            background: var(--c-bg-input);
+            border: 1px solid var(--c-border-soft);
+            border-radius: 10px;
+        }
+        .dl-inline-main {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .dl-inline-bar {
+            height: 4px;
+            border-radius: 999px;
+            background: var(--c-bg-hover);
+            overflow: hidden;
+        }
+        .dl-inline-fill {
+            width: 0%;
+            height: 100%;
+            border-radius: inherit;
+            background: var(--c-accent);
+            transition: width 0.12s linear;
+        }
+        .dl-inline-text {
+            font-size: 11px;
+            color: var(--c-text-3);
+            line-height: 1.2;
+        }
+        .dl-inline-cancel {
+            flex-shrink: 0;
+            width: 24px;
+            height: 24px;
+            border: none;
+            border-radius: 50%;
+            background: var(--c-bg-hover);
+            color: var(--c-text-2);
+            font-size: 12px;
+            line-height: 1;
+            cursor: pointer;
+            font-family: inherit;
+            display: grid;
+            place-items: center;
+            transition: background 0.15s, color 0.15s;
+        }
+        .dl-inline-cancel:hover {
+            background: var(--c-danger);
+            color: #fff;
+        }
 
         /* ===== 响应式 ===== */
         @media (max-width: 480px) {
@@ -4575,6 +4657,10 @@
             <div class="dlp-meta">
                 <span id="dlpStage">准备中…</span>
                 <span id="dlpPercent"></span>
+            </div>
+            <div class="dlp-actions">
+                <button type="button" class="dlp-btn dlp-bg" id="dlpBgBtn">后台下载</button>
+                <button type="button" class="dlp-btn dlp-cancel" id="dlpCancelBtn">取消</button>
             </div>
         </div>
     </div>
@@ -9415,6 +9501,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                     </div>
                                     ${quoteHtml}
                                     ${contentHtml}
+                                    ${_dlInlineHtml(msg, sessionId)}
                                 </div>
                             </div>
                         `;
@@ -9607,7 +9694,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         // 如果点击的是播放按钮、下载按钮、引用块等内部交互元素，不触发菜单
                         if (e.target.closest('.play-btn') || e.target.closest('.file-download') || e.target
                             .closest('.voice-progress') || e.target.closest('.msg-quote') || e.target
-                            .closest('.swipe-hint')) {
+                            .closest('.swipe-hint') || e.target.closest('.dl-inline')) {
                             return;
                         }
                         // 刚刚做了左滑手势，不触发单击菜单
@@ -9633,7 +9720,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     el.addEventListener('dblclick', function(e) {
                         // 如果点击的是播放按钮、引用块等，不处理
                         if (e.target.closest('.play-btn') || e.target.closest('.file-download') || e.target
-                            .closest('.voice-progress') || e.target.closest('.msg-quote')) {
+                            .closest('.voice-progress') || e.target.closest('.msg-quote') || e.target.closest('.dl-inline')) {
                             return;
                         }
                         // 清除单击定时器
@@ -9704,7 +9791,11 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                         const playBtn = fileCard.querySelector('.play-btn');
                                         if (playBtn) playBtn.click();
                                     } else {
-                                        downloadFile(blobUrl, fileData.name);
+                                        downloadFile(blobUrl, fileData.name, {
+                                            msg: msg,
+                                            sessionId: currentChatId,
+                                            domMsgId: el.dataset.msgid || ''
+                                        });
                                     }
                                 } else {
                                     showToast('文件数据不存在');
@@ -9778,7 +9869,24 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                 e.stopPropagation();
                                 const blobUrl = window._fileBlobs && window._fileBlobs[fileData.id];
                                 if (blobUrl) {
-                                    downloadFile(blobUrl, fileData.name);
+                                    const msgEl = card.closest('.msg');
+                                    const domMsgId = card.dataset.msgid || (msgEl && msgEl.dataset.msgid) || '';
+                                    const msgIdx = domMsgId ? parseInt(domMsgId.split('_').pop(), 10) : -1;
+                                    const chatSess = currentChatId ? sessions[currentChatId] : null;
+                                    let msgObj = (chatSess && chatSess.messages && msgIdx >= 0)
+                                        ? chatSess.messages[msgIdx] : null;
+                                    if (!msgObj && msgEl) {
+                                        msgObj = {
+                                            time: parseInt(msgEl.dataset.time, 10) || 0,
+                                            peerId: msgEl.dataset.peer || '',
+                                            file: fileData
+                                        };
+                                    }
+                                    downloadFile(blobUrl, fileData.name, {
+                                        msg: msgObj,
+                                        sessionId: currentChatId,
+                                        domMsgId: domMsgId
+                                    });
                                 } else {
                                     showToast('文件数据不存在');
                                 }
@@ -10111,7 +10219,11 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                             hideMsgMenu();
                             break;
                         }
-                        downloadFile(source, fileName);
+                        downloadFile(source, fileName, {
+                            msg: msg,
+                            sessionId: sessionId,
+                            domMsgId: msgEl.dataset.msgid || ''
+                        });
                         hideMsgMenu();
                         break;
                     }
@@ -10256,10 +10368,31 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
             var _dlpFill = document.getElementById('dlpFill');
             var _dlpStage = document.getElementById('dlpStage');
             var _dlpPercent = document.getElementById('dlpPercent');
+            var _dlpBgBtn = document.getElementById('dlpBgBtn');
+            var _dlpCancelBtn = document.getElementById('dlpCancelBtn');
             var _dlpVisible = false;
             var _dlpLastPaint = 0;
             var _dlpLastPercent = -1;
 
+            // 下载任务注册表：key=job.id。任务对象独立于 DOM，切换会话/重渲染不会丢。
+            var _dlJobs = {};
+            var _dlJobCount = 0;
+            var _dlJobSeq = 0;
+            var _dlActiveJob = null;
+
+            function _dlCancelError() {
+                var e = new Error('已取消下载');
+                e._dlCancelled = true;
+                return e;
+            }
+            function _dlWrapError(prefix, e) {
+                var err = new Error(prefix + normalizeNativeError(e));
+                if (e && e._dlCancelled) err._dlCancelled = true;
+                return err;
+            }
+            function _dlThrowIfCancelled(job) {
+                if (job && job.cancelled) throw _dlCancelError();
+            }
             function _dlpFormatBytes(n) {
                 n = Number(n) || 0;
                 if (n < 1024) return n + ' B';
@@ -10267,44 +10400,260 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(2) + ' MB';
                 return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
             }
-            function showDownloadProgress(name) {
-                if (!_dlpModal) return;
-                _dlpVisible = true;
-                _dlpLastPaint = 0;
-                _dlpLastPercent = -1;
-                if (_dlpName) _dlpName.textContent = name || '';
-                if (_dlpFill) _dlpFill.style.width = '0%';
-                if (_dlpStage) _dlpStage.textContent = '正在读取文件数据…';
-                if (_dlpPercent) _dlpPercent.textContent = '';
-                _dlpModal.classList.add('active');
+
+            function _createDownloadJob(name, opts) {
+                opts = opts || {};
+                var msg = opts.msg || null;
+                var job = {
+                    id: 'dl_' + Date.now() + '_' + (++_dlJobSeq),
+                    name: name,
+                    fileName: (msg && msg.file && msg.file.name) || name,
+                    sessionId: opts.sessionId || (msg ? currentChatId : ''),
+                    msg: msg,
+                    msgTime: msg ? (msg.time || 0) : 0,
+                    msgPeer: msg ? (msg.peerId || '') : '',
+                    domMsgId: opts.domMsgId || '',
+                    written: 0,
+                    total: 0,
+                    stage: '正在读取文件数据…',
+                    verb: '正在写入',
+                    showInline: false,
+                    cancelled: false,
+                    finished: false,
+                    cancelHandlers: [],
+                    attempted: [],
+                    lastFail: '',
+                    lastBarPaint: 0,
+                    lastBarPct: -1
+                };
+                if (msg) {
+                    try { msg._dlJobId = job.id; } catch (e) {}
+                }
+                _dlJobs[job.id] = job;
+                _dlJobCount++;
+                return job;
             }
-            function setDownloadStage(text) {
-                if (!_dlpVisible || !_dlpStage) return;
-                _dlpStage.textContent = text || '';
+
+            // 找到某条消息对应的未完成任务：优先用消息对象上的 _dlJobId，
+            // 兼容消息对象被重建时按 会话+时间+发送方+文件名 匹配。
+            function _findDownloadJob(msg, sessionId) {
+                if (!msg || !_dlJobCount) return null;
+                if (msg._dlJobId) {
+                    var byId = _dlJobs[msg._dlJobId];
+                    if (byId && !byId.finished && !byId.cancelled) return byId;
+                }
+                var fname = (msg.file && msg.file.name) || '';
+                for (var k in _dlJobs) {
+                    var j = _dlJobs[k];
+                    if (!j || j.finished || j.cancelled) continue;
+                    if (sessionId && j.sessionId && j.sessionId !== sessionId) continue;
+                    if (String(j.msgTime) !== String(msg.time || 0)) continue;
+                    if ((j.msgPeer || '') !== (msg.peerId || '')) continue;
+                    if (j.fileName && fname && j.fileName !== fname) continue;
+                    return j;
+                }
+                return null;
             }
-            function updateDownloadProgress(written, total, label) {
-                if (!_dlpVisible) return;
-                written = Math.max(0, Number(written) || 0);
-                total = Math.max(0, Number(total) || 0);
+
+            function _removeDownloadBar(job) {
+                if (!job || !chatMessages) return;
+                var bars = chatMessages.querySelectorAll('.dl-inline[data-dljob="' + job.id + '"]');
+                for (var i = 0; i < bars.length; i++) {
+                    try { bars[i].parentNode.removeChild(bars[i]); } catch (e) {}
+                }
+            }
+
+            function _finishDownloadJob(job) {
+                if (!job || job.finished) return;
+                job.finished = true;
+                job.cancelHandlers = [];
+                if (_dlJobs[job.id] === job) {
+                    delete _dlJobs[job.id];
+                    _dlJobCount = Math.max(0, _dlJobCount - 1);
+                }
+                if (job.msg && job.msg._dlJobId === job.id) {
+                    try { delete job.msg._dlJobId; } catch (e) {}
+                }
+                if (_dlActiveJob === job) {
+                    _dlpVisible = false;
+                    _dlActiveJob = null;
+                    if (_dlpModal) _dlpModal.classList.remove('active');
+                }
+                _removeDownloadBar(job);
+            }
+
+            function _cancelDownloadJob(job) {
+                if (!job || job.finished) return;
+                if (!job.cancelled) {
+                    job.cancelled = true;
+                    var hs = job.cancelHandlers.slice();
+                    job.cancelHandlers = [];
+                    for (var i = 0; i < hs.length; i++) {
+                        try { hs[i](); } catch (e) {}
+                    }
+                }
+                _finishDownloadJob(job);
+                showToast('已取消下载');
+            }
+
+            function _dlBarHtml(job) {
+                var pct = job.total > 0 ? Math.min(100, Math.floor(job.written * 100 / job.total)) : 0;
+                var txt = job.total > 0 ? ('下载中 ' + pct + '%') : '下载中…';
+                return '<div class="dl-inline" data-dljob="' + job.id + '">' +
+                    '<div class="dl-inline-main">' +
+                        '<div class="dl-inline-bar"><div class="dl-inline-fill" style="width:' + pct + '%"></div></div>' +
+                        '<span class="dl-inline-text">' + txt + '</span>' +
+                    '</div>' +
+                    '<button type="button" class="dl-inline-cancel" data-dljob="' + job.id + '" title="取消下载">✕</button>' +
+                '</div>';
+            }
+
+            function _dlInlineHtml(msg, sessionId) {
+                if (!_dlJobCount || !msg || (!msg.file && !msg._dlJobId)) return '';
+                var job = _findDownloadJob(msg, sessionId);
+                if (!job || !job.showInline) return '';
+                return _dlBarHtml(job);
+            }
+
+            function _findRenderedMsgEl(job) {
+                if (!job || !chatMessages || currentChatId !== job.sessionId) return null;
+                var els = chatMessages.querySelectorAll('.msg');
+                for (var i = 0; i < els.length; i++) {
+                    if (job.domMsgId && els[i].dataset.msgid === job.domMsgId) return els[i];
+                }
+                for (var j = 0; j < els.length; j++) {
+                    if (String(els[j].dataset.time || '0') === String(job.msgTime || 0) &&
+                        (els[j].dataset.peer || '') === (job.msgPeer || '')) return els[j];
+                }
+                return null;
+            }
+
+            function _paintDownloadBar(job, force) {
+                if (!job || job.finished || job.cancelled || !job.showInline) return;
+                var el = _findRenderedMsgEl(job);
+                if (!el) return;
+                var bar = el.querySelector('.dl-inline[data-dljob="' + job.id + '"]');
+                if (!bar) {
+                    var body = el.querySelector('.m-body');
+                    if (!body) return;
+                    body.insertAdjacentHTML('beforeend', _dlBarHtml(job));
+                    bar = body.querySelector('.dl-inline[data-dljob="' + job.id + '"]');
+                    if (!bar) return;
+                }
+                var pct = job.total > 0 ? Math.min(100, job.written * 100 / job.total) : 0;
+                var shownPct = Math.floor(pct);
+                var now = Date.now();
+                if (!force && now - job.lastBarPaint < 100 && shownPct === job.lastBarPct) return;
+                job.lastBarPaint = now;
+                job.lastBarPct = shownPct;
+                var fill = bar.querySelector('.dl-inline-fill');
+                if (fill) fill.style.width = pct.toFixed(1) + '%';
+                var txt = bar.querySelector('.dl-inline-text');
+                if (txt) txt.textContent = job.total > 0 ? ('下载中 ' + shownPct + '%') : '下载中…';
+            }
+
+            function _syncDownloadBar(job, force) {
+                if (!job || job.finished || job.cancelled) return;
+                _paintDownloadBar(job, force !== false);
+            }
+
+            function _paintDownloadModal(job, force) {
+                if (!job || !_dlpVisible || _dlActiveJob !== job) return;
+                var written = Math.max(0, Number(job.written) || 0);
+                var total = Math.max(0, Number(job.total) || 0);
                 var now = Date.now();
                 var pct = total > 0 ? Math.min(100, written * 100 / total) : 0;
                 var shownPct = Math.floor(pct);
-                // 100ms 节流：写入块很多时不逐块重排 DOM；进度仍取最新真实字节数
-                if (now - _dlpLastPaint < 100 && shownPct < 100 && shownPct === _dlpLastPercent) return;
+                if (!force && now - _dlpLastPaint < 100 && shownPct < 100 && shownPct === _dlpLastPercent) return;
                 _dlpLastPaint = now;
                 _dlpLastPercent = shownPct;
                 if (_dlpFill) _dlpFill.style.width = pct.toFixed(1) + '%';
                 if (_dlpPercent) _dlpPercent.textContent = total > 0 ? (shownPct + '%') : '';
                 if (_dlpStage) {
-                    var verb = label || '正在写入';
+                    var verb = job.verb || '正在写入';
                     _dlpStage.textContent = total > 0
                         ? (verb + ' ' + _dlpFormatBytes(written) + ' / ' + _dlpFormatBytes(total))
-                        : (verb + ' ' + _dlpFormatBytes(written));
+                        : (job.stage || verb);
                 }
             }
+
+            function showDownloadProgress(name, job) {
+                if (!_dlpModal) return;
+                _dlpVisible = true;
+                _dlActiveJob = job || null;
+                _dlpLastPaint = 0;
+                _dlpLastPercent = -1;
+                if (_dlpName) _dlpName.textContent = name || '';
+                if (_dlpFill) _dlpFill.style.width = '0%';
+                if (_dlpPercent) _dlpPercent.textContent = '';
+                if (_dlpStage) _dlpStage.textContent = (job && job.stage) || '正在读取文件数据…';
+                // 只有聊天文件消息才有“后台下载”的落点（文件消息下方进度条）
+                if (_dlpBgBtn) _dlpBgBtn.style.display = (job && job.msg) ? '' : 'none';
+                if (job && (job.total > 0 || job.written > 0)) _paintDownloadModal(job, true);
+                _dlpModal.classList.add('active');
+            }
+
+            function _updateJobStage(job, text) {
+                if (!job || job.finished) return;
+                job.stage = text || '';
+                if (_dlpVisible && _dlActiveJob === job && _dlpStage) _dlpStage.textContent = job.stage;
+            }
+
+            function _updateJobProgress(job, written, total, label) {
+                if (!job || job.finished) return;
+                job.written = Math.max(0, Number(written) || 0);
+                job.total = Math.max(0, Number(total) || 0);
+                job.verb = label || '正在写入';
+                if (job.cancelled) return;
+                if (_dlpVisible && _dlActiveJob === job) _paintDownloadModal(job, false);
+                if (job.showInline) _paintDownloadBar(job, false);
+            }
+
+            function _reopenDownloadJob(job) {
+                if (!job || job.finished || job.cancelled) return false;
+                showDownloadProgress(job.name || job.fileName, job);
+                return true;
+            }
+
             function hideDownloadProgress() {
                 _dlpVisible = false;
+                _dlActiveJob = null;
                 if (_dlpModal) _dlpModal.classList.remove('active');
+            }
+
+            function backgroundActiveDownload() {
+                var job = _dlActiveJob;
+                hideDownloadProgress();
+                if (!job || job.finished) return;
+                job.showInline = true;
+                _syncDownloadBar(job, true);
+                showToast(job.msg ? '已转入后台下载，可在文件消息下方查看进度' : '已转入后台下载');
+            }
+
+            function cancelActiveDownload() {
+                var job = _dlActiveJob;
+                hideDownloadProgress();
+                if (job) _cancelDownloadJob(job);
+            }
+
+            if (_dlpBgBtn) _dlpBgBtn.addEventListener('click', backgroundActiveDownload);
+            if (_dlpCancelBtn) _dlpCancelBtn.addEventListener('click', cancelActiveDownload);
+
+            // 文件消息下方的叉：事件委托，重渲染后依然有效
+            if (chatMessages && !chatMessages._dlCancelBound) {
+                chatMessages._dlCancelBound = true;
+                chatMessages.addEventListener('click', function(e) {
+                    var btn = e.target.closest ? e.target.closest('.dl-inline-cancel') : null;
+                    if (!btn) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    var job = _dlJobs[btn.dataset.dljob];
+                    if (job) _cancelDownloadJob(job);
+                    else {
+                        var bar = btn.closest('.dl-inline');
+                        if (bar) bar.remove();
+                    }
+                }, true);
             }
 
             // ===== 统一下载/保存：浏览器走 a[download]；HBuilderX 5+ 写入公共 Download/SuChat =====
@@ -10481,7 +10830,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
             // 大文件一次性 atob 会长时间占住主线程，这里按 1MB Base64（4 的整数倍）分片解码，
             // 每片 12ms 后 setTimeout 让出，弹窗和界面仍可响应。
             var BASE64_DECODE_CHUNK = 1024 * 1024;
-            function decodeBase64ToBinaryString(raw) {
+            function decodeBase64ToBinaryString(raw, job) {
                 return new Promise(function (resolve, reject) {
                     var norm;
                     try { norm = normalizeBase64(raw); } catch (e) { norm = null; }
@@ -10491,8 +10840,10 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     var total = norm.length;
                     function step() {
                         try {
+                            if (job && job.cancelled) throw _dlCancelError();
                             var deadline = Date.now() + 12;
                             do {
+                                if (job && job.cancelled) throw _dlCancelError();
                                 var end = Math.min(offset + BASE64_DECODE_CHUNK, total);
                                 if (end < total) end -= (end - offset) % 4;
                                 if (end <= offset) throw new Error('文件数据不是有效的 Base64 编码');
@@ -10543,7 +10894,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
             // Web Worker 里拿不到 plus，所以采用“分片写入 + 定时让出主线程”的方案。
             var NATIVE_WRITE_CHUNK = 2048;
             var NATIVE_WRITE_SLICE_MS = 12;
-            function writeBinaryToOutputStream(out, bin, norm, onProgress) {
+            function writeBinaryToOutputStream(out, bin, norm, onProgress, job) {
                 return new Promise(function (resolve, reject) {
                     var Base64 = null;
                     var total = norm ? norm.length : 0;
@@ -10584,7 +10935,9 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     function step() {
                         var deadline = Date.now() + NATIVE_WRITE_SLICE_MS;
                         try {
+                            if (job && job.cancelled) throw _dlCancelError();
                             do {
+                                if (job && job.cancelled) throw _dlCancelError();
                                 var bytes = Base64.decode(norm.slice(offset, offset + NATIVE_WRITE_CHUNK), 0);
                                 if (!bytes || typeof bytes.length !== 'number' || !bytes.length) {
                                     throw new Error('第 ' + (chunks + 1) + ' 块 Base64.decode 返回空（Native.js 传输长度限制）');
@@ -10725,9 +11078,10 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 return '/storage/emulated/0';
             }
             // 直接写系统公共 Download/SuChat（仅 Android 9 及以下使用，需要 WRITE_EXTERNAL_STORAGE）
-            function writePublicDownloadsDirect(bin, norm, name, onProgress) {
+            function writePublicDownloadsDirect(bin, norm, name, onProgress, job) {
                 return ensureLegacyWritePermission().then(function (ok) {
                     if (!ok) throw new Error('未授予存储权限');
+                    _dlThrowIfCancelled(job);
                     var File = plus.android.importClass('java.io.File');
                     var FileOutputStream = plus.android.importClass('java.io.FileOutputStream');
                     var dir = new File(_publicDownloadRoot() + '/Download/SuChat');
@@ -10736,7 +11090,8 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     var target = new File(dir, name);
                     plus.android.importClass(target);
                     var fos = new FileOutputStream(target);
-                    return writeBinaryToOutputStream(fos, bin, norm, onProgress).then(function () {
+                    return writeBinaryToOutputStream(fos, bin, norm, onProgress, job).then(function () {
+                        _dlThrowIfCancelled(job);
                         var len = target.length();
                         var abs = target.getAbsolutePath();
                         if (!target.exists()) throw new Error('写入后文件不存在：' + abs);
@@ -10744,13 +11099,15 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         return { path: 'Download/SuChat/' + name };
                     }).catch(function (e) {
                         try { fos.close(); } catch (ignore) {}
+                        // 取消时删除半成品，避免留下损坏文件
+                        if (job && job.cancelled) { try { target.delete(); } catch (ignore) {} }
                         throw e;
                     });
                 });
             }
 
             // Android 10+ 通过 MediaStore 写入公共 Download/SuChat（分区存储下无需存储权限）
-            function saveBase64ToPublicDownloads(decoded, name, mime, hooks) {
+            function saveBase64ToPublicDownloads(decoded, name, mime, hooks, job) {
                 return new Promise(function (resolve, reject) {
                     var stage = '准备数据';
                     var onStage = hooks && hooks.onStage;
@@ -10762,6 +11119,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     try {
                         var version = parseInt((plus.os && plus.os.version) || '0', 10) || 0;
                         if (!decoded || !decoded.bin || !decoded.norm) throw new Error('文件数据为空或格式不受支持');
+                        _dlThrowIfCancelled(job);
                         var bin = decoded.bin, norm = decoded.norm;
 
                         if (version >= 10) {
@@ -10807,14 +11165,15 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                 // 失败时清理半成品，避免留下 is_pending=1 的隐藏文件
                                 if (out) { try { out.close(); } catch (ignore) {} }
                                 if (uri) { try { resolver.delete(uri, null, null); } catch (ignore) {} }
-                                reject(new Error('媒体库失败（' + stage + '）：' + normalizeNativeError(e)));
+                                reject(_dlWrapError('媒体库失败（' + stage + '）：', e));
                                 return;
                             }
 
                             // 异步分片写入：写入过程会定时让出主线程，进度按真实字节回报
                             setStage('写入文件', '正在写入文件…');
-                            writeBinaryToOutputStream(out, bin, norm, onProgress).then(function () {
+                            writeBinaryToOutputStream(out, bin, norm, onProgress, job).then(function () {
                                 out = null;
+                                _dlThrowIfCancelled(job);
 
                                 setStage('发布文件', '正在发布文件…');
                                 var done = new ContentValues();
@@ -10849,45 +11208,62 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                 if (!publishConfirmed) {
                                     throw new Error('无法确认文件已发布（update 未返回有效行数，且读取不到 is_pending）');
                                 }
+                                _dlThrowIfCancelled(job);
                                 var actualName = (row && row.displayName) ? row.displayName : name;
                                 var publicPath = ((row && row.relativePath) || 'Download/SuChat').replace(/^\/+|\/+$/g, '') + '/' + actualName;
                                 resolve({ path: publicPath, displayName: actualName, renamed: actualName !== name });
                             }).catch(function (e) {
-                                // 失败时清理半成品，避免留下 is_pending=1 的隐藏文件
+                                // 失败或取消时清理半成品，避免留下 is_pending=1 的隐藏文件
                                 if (out) { try { out.close(); } catch (ignore) {} }
                                 if (uri) { try { resolver.delete(uri, null, null); } catch (ignore) {} }
-                                reject(new Error('媒体库失败（' + stage + '）：' + normalizeNativeError(e)));
+                                reject(_dlWrapError('媒体库失败（' + stage + '）：', e));
                             });
                             return;
                         }
 
                         // Android 9 及以下：直接写入公共目录（需要 WRITE_EXTERNAL_STORAGE 运行时权限）
                         setStage('写入公共下载目录', '正在写入公共下载目录…');
-                        writePublicDownloadsDirect(bin, norm, name, onProgress).then(function (r) {
+                        writePublicDownloadsDirect(bin, norm, name, onProgress, job).then(function (r) {
                             resolve(r);
                         }).catch(function (e) {
-                            reject(new Error('写入公共下载目录失败：' + normalizeNativeError(e)));
+                            reject(_dlWrapError('写入公共下载目录失败：', e));
                         });
                     } catch (e) {
-                        reject(new Error(stage + '失败：' + normalizeNativeError(e)));
+                        reject(_dlWrapError(stage + '失败：', e));
                     }
                 });
             }
 
             // 路径 3：系统下载器（仅 http/https 源；写完同样校验字节数）
-            function plusDownloader(url, name, expectedSize, hooks) {
+            function plusDownloader(url, name, expectedSize, hooks, job) {
                 return new Promise(function (resolve, reject) {
                     try {
                         if (!plus.downloader || typeof plus.downloader.createDownload !== 'function') {
                             reject(new Error('系统下载器不可用')); return;
                         }
+                        _dlThrowIfCancelled(job);
+                        function removePartial(p) {
+                            try {
+                                plus.io.resolveLocalFileSystemURL(p, function (entry) {
+                                    try { entry.remove(function () {}, function () {}); } catch (e) {}
+                                }, function () {});
+                            } catch (e) {}
+                        }
                         var task = plus.downloader.createDownload(url, { filename: '_downloads/SuChat/' + name }, function (d, status) {
                             var path = (d && d.filename) || '';
+                            if (job && job.cancelled) {
+                                removePartial(path || ('_downloads/SuChat/' + name));
+                                reject(_dlCancelError());
+                                return;
+                            }
                             if (status !== 200 && status !== 206) { reject(new Error('下载失败（HTTP ' + status + '）')); return; }
                             try {
                                 plus.io.resolveLocalFileSystemURL(path, function (entry) {
                                     entry.file(function (f) {
-                                        if (typeof expectedSize === 'number' && f.size !== expectedSize) {
+                                        if (job && job.cancelled) {
+                                            try { entry.remove(function () {}, function () {}); } catch (e) {}
+                                            reject(_dlCancelError());
+                                        } else if (typeof expectedSize === 'number' && f.size !== expectedSize) {
                                             reject(new Error('下载文件大小不符（' + f.size + '/' + expectedSize + '）'));
                                         } else {
                                             resolve({ path: path });
@@ -10907,7 +11283,18 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                 });
                             }
                         } catch (ignore) {}
+                        if (job) {
+                            job.cancelHandlers.push(function () {
+                                try { if (typeof task.abort === 'function') task.abort(); } catch (e) {}
+                                removePartial((task && task.filename) || ('_downloads/SuChat/' + name));
+                            });
+                        }
                         task.start();
+                        if (job && job.cancelled) {
+                            try { if (typeof task.abort === 'function') task.abort(); } catch (e) {}
+                            removePartial((task && task.filename) || ('_downloads/SuChat/' + name));
+                            reject(_dlCancelError());
+                        }
                     } catch (e) { reject(e); }
                 });
             }
@@ -10915,7 +11302,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
             // 路径 2：plus.io FileWriter（只接受 DOMString，按 UTF-8 落盘）
             // 仅作为 MediaStore 失败后的文本兜底；二进制不在这里处理。
 
-            function plusIoWriteToFs(fsType, payload, name) {
+            function plusIoWriteToFs(fsType, payload, name, job) {
                 return new Promise(function (resolve, reject) {
                     if (!window.plus || !plus.io || typeof plus.io.requestFileSystem !== 'function') {
                         reject(new Error('plus.io 不可用')); return;
@@ -10923,6 +11310,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     if (!payload.text) {
                         reject(new Error('非 UTF-8 文本，plus.io 不支持二进制写入（' + name + '）')); return;
                     }
+                    _dlThrowIfCancelled(job);
                     var settled = false;
                     var timer = setTimeout(function () { finish(new Error('写入超时（30s，目标=' + name + '）')); }, 30000);
                     function finish(err, res) {
@@ -10940,12 +11328,33 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     plus.io.requestFileSystem(fsType, function (fs) {
                         fs.root.getDirectory('SuChat', { create: true, exclusive: false }, function (dir) {
                             dir.getFile(name, { create: true, exclusive: false }, function (entry) {
+                                if (job && job.cancelled) {
+                                    try { entry.remove(function () {}, function () {}); } catch (e) {}
+                                    finish(_dlCancelError());
+                                    return;
+                                }
                                 entry.createWriter(function (writer) {
+                                    if (job && job.cancelled) {
+                                        try { entry.remove(function () {}, function () {}); } catch (e) {}
+                                        finish(_dlCancelError());
+                                        return;
+                                    }
+                                    if (job) {
+                                        job.cancelHandlers.push(function () {
+                                            try { if (typeof writer.abort === 'function') writer.abort(); } catch (e) {}
+                                            try { entry.remove(function () {}, function () {}); } catch (e) {}
+                                        });
+                                    }
                                     var phase = 'truncate';
                                     var writeTimer = 0;
                                     var truncTimer = 0;
                                     function writeNow() {
                                         if (settled || phase !== 'truncate') return;
+                                        if (job && job.cancelled) {
+                                            try { entry.remove(function () {}, function () {}); } catch (e) {}
+                                            finish(_dlCancelError());
+                                            return;
+                                        }
                                         phase = 'write';
                                         if (truncTimer) { clearTimeout(truncTimer); truncTimer = 0; }
                                         try {
@@ -10970,6 +11379,11 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                         if (phase !== 'write') return;
                                         phase = 'verify';
                                         if (writeTimer) { clearTimeout(writeTimer); writeTimer = 0; }
+                                        if (job && job.cancelled) {
+                                            try { entry.remove(function () {}, function () {}); } catch (e) {}
+                                            finish(_dlCancelError());
+                                            return;
+                                        }
                                         entry.file(function (f) {
                                             if (typeof payload.expected === 'number' && f.size !== payload.expected) {
                                                 finish(new Error('落盘大小不符（' + f.size + '/' + payload.expected + '）'));
@@ -10996,15 +11410,17 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 });
             }
 
-            function plusIoWriteFile(decoded, name, expected) {
+            function plusIoWriteFile(decoded, name, expected, job) {
                 if (!window.plus || !plus.io || typeof plus.io.PUBLIC_DOWNLOADS === 'undefined') {
                     return Promise.reject(new Error('plus.io 公共下载目录不可用'));
                 }
+                if (job && job.cancelled) return Promise.reject(_dlCancelError());
                 var payload = {
                     text: textFromBinaryUtf8(decoded.bin),
                     expected: expected
                 };
-                return plusIoWriteToFs(plus.io.PUBLIC_DOWNLOADS, payload, name).then(function (r) {
+                return plusIoWriteToFs(plus.io.PUBLIC_DOWNLOADS, payload, name, job).then(function (r) {
+                    if (job && job.cancelled) throw _dlCancelError();
                     if (typeof expected === 'number' && r.size !== expected) {
                         throw new Error('落盘大小不符（' + r.size + '/' + expected + '）');
                     }
@@ -11048,12 +11464,19 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
             var _dlPathLabels = { mediastore: '系统媒体库', plusio: '文件写入', downloader: '系统下载器', share: '系统分享' };
             var _dlAttempted = [];
             var _dlLastFail = '';
-            function _tryDownloadPath(tag, fn) {
-                _dlAttempted.push(tag);
-                return Promise.resolve().then(fn).then(function (res) {
+            function _tryDownloadPath(tag, fn, job) {
+                if (job && job.cancelled) return Promise.reject(_dlCancelError());
+                if (job) job.attempted.push(tag); else _dlAttempted.push(tag);
+                return Promise.resolve().then(function () {
+                    _dlThrowIfCancelled(job);
+                    return fn();
+                }).then(function (res) {
                     return res || {};
                 }).catch(function (e) {
-                    _dlLastFail = (_dlPathLabels[tag] || tag) + '：' + normalizeNativeError(e);
+                    // 取消必须终止整条保存链，不能继续尝试兜底路径
+                    if ((e && e._dlCancelled) || (job && job.cancelled)) throw _dlCancelError();
+                    var failText = (_dlPathLabels[tag] || tag) + '：' + normalizeNativeError(e);
+                    if (job) job.lastFail = failText; else _dlLastFail = failText;
                     return null;
                 });
             }
@@ -11063,21 +11486,22 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
             // 顺序：1) MediaStore 写入系统 Download/SuChat → 2) plus.io 文本兜底
             //      → 3) plus.downloader（仅 http/https）→ 4) 系统分享/打开（交给用户选位置）
             // 任何一条路径真实落盘字节数 == 期望字节数才算成功；全部失败才提示失败。
-            function saveInApp(source, name, okText) {
+            function saveInApp(source, name, okText, opts) {
                 var expected = 0;
                 var _lastFileMime = '', _lastFileBin = '';
                 _dlAttempted = [];
                 _dlLastFail = '';
+                var job = _createDownloadJob(name, opts);
                 var isHttpSource = /^https?:/i.test(String(source));
                 var writeHooks = {
-                    onStage: function (text) { setDownloadStage(text); },
-                    onProgress: function (written, total) { updateDownloadProgress(written, total, '正在写入'); }
+                    onStage: function (text) { _updateJobStage(job, text); },
+                    onProgress: function (written, total) { _updateJobProgress(job, written, total, '正在写入'); }
                 };
                 var downloadHooks = {
-                    onStage: function (text) { setDownloadStage(text); },
-                    onProgress: function (written, total) { updateDownloadProgress(written, total, '正在下载'); }
+                    onStage: function (text) { _updateJobStage(job, text); },
+                    onProgress: function (written, total) { _updateJobProgress(job, written, total, '正在下载'); }
                 };
-                showDownloadProgress(name);
+                showDownloadProgress(name, job);
                 // 先让出一帧，确保进度弹窗在开始读取/解码大文件前已经绘制出来
                 return new Promise(function (resolve) { setTimeout(resolve, 20); }).then(function () {
                     return fetchAsBase64(source);
@@ -11089,39 +11513,41 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 }).then(function (data) {
                     if (!data) {
                         return _tryDownloadPath('downloader', function () {
-                            return plusDownloader(source, name, null, downloadHooks);
-                        }).then(function (r) {
+                            return plusDownloader(source, name, null, downloadHooks, job);
+                        }, job).then(function (r) {
                             if (r) return { via: 'downloader', path: r.path };
                             return null;
                         });
                     }
-                    setDownloadStage('正在解码文件数据…');
-                    return decodeBase64ToBinaryString(data.b64).then(function (decoded) {
+                    _updateJobStage(job, '正在解码文件数据…');
+                    _dlThrowIfCancelled(job);
+                    return decodeBase64ToBinaryString(data.b64, job).then(function (decoded) {
                     // atob 得到的二进制字符串每个字符就是一个字节，所以 bin.length 即真实字节数
                     expected = decoded.bin.length;
                     var mime = data.mime || 'application/octet-stream';
                     _lastFileMime = mime;
                     _lastFileBin = decoded.bin;
+                    _dlThrowIfCancelled(job);
                     return _tryDownloadPath('mediastore', function () {
-                        return saveBase64ToPublicDownloads(decoded, name, mime, writeHooks).then(function (r) {
+                        return saveBase64ToPublicDownloads(decoded, name, mime, writeHooks, job).then(function (r) {
                             return { path: r.path, displayName: r.displayName, renamed: r.renamed };
                         });
-                    }).then(function (r1) {
+                    }, job).then(function (r1) {
                         if (r1) return { via: 'mediastore', path: r1.path, displayName: r1.displayName, renamed: r1.renamed };
-                        setDownloadStage('媒体库保存失败，正在尝试备用方式…');
+                        _updateJobStage(job, '媒体库保存失败，正在尝试备用方式…');
                         return _tryDownloadPath('plusio', function () {
-                            return plusIoWriteFile(decoded, name, expected);
-                        }).then(function (r2) {
+                            return plusIoWriteFile(decoded, name, expected, job);
+                        }, job).then(function (r2) {
                             if (r2) return { via: 'plusio', path: r2.path };
                             if (!isHttpSource) return null;
-                            setDownloadStage('正在调用系统下载器…');
+                            _updateJobStage(job, '正在调用系统下载器…');
                             return _tryDownloadPath('downloader', function () {
-                                return plusDownloader(source, name, expected, downloadHooks);
-                            }).then(function (r3) {
+                                return plusDownloader(source, name, expected, downloadHooks, job);
+                            }, job).then(function (r3) {
                                 if (!r3) return null;
                                 return _tryDownloadPath('share', function () {
                                     return shareFileViaSystem(r3.path, name);
-                                }).then(function (rs) {
+                                }, job).then(function (rs) {
                                     if (rs) return { via: 'share', path: r3.path };
                                     return { via: 'downloader', path: r3.path };
                                 });
@@ -11130,7 +11556,8 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     });
                     });
                 }).then(function (res) {
-                    hideDownloadProgress();
+                    if (job && job.cancelled) return false;
+                    _finishDownloadJob(job);
                     if (!res) throw new Error('所有写入方式均失败');
                     if (res.via === 'mediastore') {
                         if (res.renamed) {
@@ -11149,10 +11576,14 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         showToast(okText || ('✅ 已保存：' + name));
                     }
                     return true;
-                }).catch(function () {
-                    hideDownloadProgress();
-                    var tried = _dlAttempted.length ? ('已尝试 ' + _dlAttempted.length + ' 种保存方式') : '未找到可用的保存方式';
-                    var last = _dlLastFail ? ('，最后失败：' + (_dlLastFail.length > 140 ? _dlLastFail.slice(0, 140) + '…' : _dlLastFail)) : '';
+                }).catch(function (e) {
+                    // 用户取消：UI 已清理，不再弹失败提示
+                    if (job && job.cancelled) return false;
+                    _finishDownloadJob(job);
+                    var attempted = (job && job.attempted) || _dlAttempted;
+                    var lastFail = (job && job.lastFail) || _dlLastFail;
+                    var tried = attempted.length ? ('已尝试 ' + attempted.length + ' 种保存方式') : '未找到可用的保存方式';
+                    var last = lastFail ? ('，最后失败：' + (lastFail.length > 140 ? lastFail.slice(0, 140) + '…' : lastFail)) : '';
                     // 文本类内容：不依赖原生写文件，直接把文本交给系统分享（可选“保存到文件/笔记/邮件”）
                     var textLike = /^text\//.test(_lastFileMime || '') || /\.(txt|json|md|csv|log|jsc|js|html|xml)$/i.test(name);
                     var fallbackText = _lastFileBin ? textFromBinaryUtf8(_lastFileBin) : null;
@@ -11168,15 +11599,20 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 });
             }
 
-            function downloadToDevice(source, filename, okText) {
+            function downloadToDevice(source, filename, okText, opts) {
                 var name = safeDownloadName(filename);
-                if (window.plus && plus.android) return saveInApp(source, name, okText);
+                if (window.plus && plus.android) return saveInApp(source, name, okText, opts);
                 browserDownload(source, name);
                 return Promise.resolve(true);
             }
 
-            function downloadFile(url, name) {
-                downloadToDevice(url, name);
+            function downloadFile(url, name, opts) {
+                // 同一文件消息正在下载时，重新打开它的进度弹窗而不是再起一个写入任务
+                if (opts && opts.msg) {
+                    var running = _findDownloadJob(opts.msg, opts.sessionId || currentChatId);
+                    if (running) return Promise.resolve(_reopenDownloadJob(running));
+                }
+                return downloadToDevice(url, name, null, opts);
             }
 
             previewCloseBtn.addEventListener('click', closePreview);
