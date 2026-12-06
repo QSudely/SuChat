@@ -4442,6 +4442,7 @@
             <div class="msg-menu" id="msgMenu" style="left: 832px; top: 73px;">
                 <div class="menu-item" data-action="copy" style="display: flex;"><span class="icon">📋</span> 复制</div>
                 <div class="menu-item" data-action="quote" style="display: flex;"><span class="icon">💬</span> 引用</div>
+                <div class="menu-item" data-action="download" style="display: none;"><span class="icon">⬇️</span> 下载</div>
                 <div class="menu-item" data-action="recall" style="display: flex;"><span class="icon">↩️</span> 撤回</div>
                 <div class="menu-item" data-action="recall_edit" style="display: flex;"><span class="icon">✏️</span> 撤回并修改</div>
                 <div class="menu-divider"></div>
@@ -9922,6 +9923,14 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     rawMsg = sessions[sid].messages.find(m => String(m.time) === String(msgTime) && (m.peerId === peerId || (isSelf && m.peerId === myPeerId))) || null;
                 }
 
+                // 是否为文件/附件消息（决定是否显示「下载」菜单项）
+                let domFile = null;
+                try {
+                    const fileEl = msgEl.querySelector('[data-file]');
+                    domFile = (fileEl && fileEl.dataset.file) ? JSON.parse(fileEl.dataset.file) : null;
+                } catch (e) { domFile = null; }
+                const isFileMsg = !!(rawMsg && rawMsg.file) || !!domFile;
+
                 // 在分隔线 + 删除之前插入插件菜单项
                 const pluginItems = PluginManager.getCtxMenuItems({
                     time: msgTime, text: msgText, isSelf, peerId, raw: rawMsg
@@ -9962,6 +9971,9 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         item.style.display = 'flex'; // 插件项：一律显示（visible 已在 getCtxMenuItems 过滤）
                     } else if (action === 'copy' || action === 'quote') {
                         item.style.display = 'flex';
+                    } else if (action === 'download') {
+                        // 仅文件/附件消息显示下载项
+                        item.style.display = isFileMsg ? 'flex' : 'none';
                     } else if (action === 'recall' || action === 'recall_edit') {
                         // 仅自己发送且在2分钟内可撤回
                         if (isSelf && (now - msgTime < RECALL_LIMIT)) {
@@ -9985,7 +9997,9 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
 
                 // 确保不超出屏幕
                 const menuWidth = 180;
-                const menuHeight = items.length * 38 + 20;
+                let visibleCount = 0;
+                items.forEach(it => { if (it.style.display !== 'none') visibleCount++; });
+                const menuHeight = visibleCount * 38 + msgMenu.querySelectorAll('.menu-divider').length * 9 + 20;
                 if (x + menuWidth > window.innerWidth - 10) {
                     x = window.innerWidth - menuWidth - 10;
                 }
@@ -10079,6 +10093,28 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                         hideMsgMenu();
                         chatInput.focus();
                         break;
+
+                    case 'download': {
+                        // 下载文件/附件消息：复用统一保存链路（含进度弹窗与分片写入）
+                        let fdata = null;
+                        try {
+                            const fileEl = msgEl.querySelector('[data-file]');
+                            fdata = (fileEl && fileEl.dataset.file) ? JSON.parse(fileEl.dataset.file) : null;
+                        } catch (e) { fdata = null; }
+                        const fileName = (msg.file && msg.file.name) || (fdata && fdata.name) || '文件';
+                        const fileId = (fdata && fdata.id) || ('file_' + (msg.time || Date.now()));
+                        const source = (fdata && fdata.blobUrl) ||
+                            (window._fileBlobs && window._fileBlobs[fileId]) ||
+                            (/^data:/i.test(msg.fileData || '') ? msg.fileData : '');
+                        if (!source) {
+                            showToast('文件数据不存在');
+                            hideMsgMenu();
+                            break;
+                        }
+                        downloadFile(source, fileName);
+                        hideMsgMenu();
+                        break;
+                    }
 
                     case 'recall':
                         // 撤回（仅自己发送）
