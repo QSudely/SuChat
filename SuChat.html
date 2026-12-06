@@ -3895,6 +3895,86 @@
             transform: translateX(-50%) translateY(0);
         }
 
+        /* ===== 下载/保存进度弹窗 ===== */
+        .dl-progress-modal {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            z-index: 320;   /* modal-layer=250 < toast=300 < 进度=320 */
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+        .dl-progress-modal.active { display: flex; }
+        .dl-progress-modal .dlp-mask {
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0, 0, 0, 0.5);
+            backdrop-filter: blur(3px);
+        }
+        .dl-progress-modal .dlp-box {
+            position: relative;
+            width: 100%;
+            max-width: 340px;
+            padding: 20px;
+            border-radius: 14px;
+            background: var(--c-bg-card);
+            border: 1px solid var(--c-border);
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+        }
+        .dl-progress-modal .dlp-title {
+            font-size: 16px;
+            font-weight: 600;
+            color: var(--c-text);
+            text-align: center;
+        }
+        .dl-progress-modal .dlp-name {
+            margin-top: 8px;
+            font-size: 13px;
+            color: var(--c-text-2);
+            text-align: center;
+            line-height: 1.4;
+            word-break: break-all;
+            max-height: 2.8em;
+            overflow: hidden;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+        }
+        .dl-progress-modal .dlp-bar {
+            margin-top: 16px;
+            height: 8px;
+            border-radius: 999px;
+            background: var(--c-bg-hover);
+            overflow: hidden;
+        }
+        .dl-progress-modal .dlp-fill {
+            width: 0%;
+            height: 100%;
+            border-radius: inherit;
+            background: var(--c-accent);
+            transition: width 0.12s linear;
+        }
+        .dl-progress-modal .dlp-meta {
+            margin-top: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            font-size: 12px;
+            color: var(--c-text-3);
+        }
+        .dl-progress-modal .dlp-meta #dlpStage {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .dl-progress-modal .dlp-meta #dlpPercent {
+            flex-shrink: 0;
+            font-variant-numeric: tabular-nums;
+        }
+
         /* ===== 响应式 ===== */
         @media (max-width: 480px) {
             .connect-area .group {
@@ -4480,6 +4560,20 @@
             <div class="crop-foot">
                 <button class="btn-cancel" id="cropCancelBtn">取消</button>
                 <button class="btn-confirm" id="cropConfirmBtn">✓ 确认</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===== 下载/保存进度弹窗 ===== -->
+    <div class="dl-progress-modal" id="dlProgressModal">
+        <div class="dlp-mask"></div>
+        <div class="dlp-box">
+            <div class="dlp-title">正在保存文件</div>
+            <div class="dlp-name" id="dlpName"></div>
+            <div class="dlp-bar"><div class="dlp-fill" id="dlpFill"></div></div>
+            <div class="dlp-meta">
+                <span id="dlpStage">准备中…</span>
+                <span id="dlpPercent"></span>
             </div>
         </div>
     </div>
@@ -10119,6 +10213,64 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 currentPreviewStickerData = null;
             }
 
+            // ===== 下载/保存进度弹窗 =====
+            // 进度条只在“真实字节写入”阶段按 written/total 刷新，其他阶段只显示当前步骤文字。
+            var _dlpModal = document.getElementById('dlProgressModal');
+            var _dlpName = document.getElementById('dlpName');
+            var _dlpFill = document.getElementById('dlpFill');
+            var _dlpStage = document.getElementById('dlpStage');
+            var _dlpPercent = document.getElementById('dlpPercent');
+            var _dlpVisible = false;
+            var _dlpLastPaint = 0;
+            var _dlpLastPercent = -1;
+
+            function _dlpFormatBytes(n) {
+                n = Number(n) || 0;
+                if (n < 1024) return n + ' B';
+                if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+                if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(2) + ' MB';
+                return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+            }
+            function showDownloadProgress(name) {
+                if (!_dlpModal) return;
+                _dlpVisible = true;
+                _dlpLastPaint = 0;
+                _dlpLastPercent = -1;
+                if (_dlpName) _dlpName.textContent = name || '';
+                if (_dlpFill) _dlpFill.style.width = '0%';
+                if (_dlpStage) _dlpStage.textContent = '正在读取文件数据…';
+                if (_dlpPercent) _dlpPercent.textContent = '';
+                _dlpModal.classList.add('active');
+            }
+            function setDownloadStage(text) {
+                if (!_dlpVisible || !_dlpStage) return;
+                _dlpStage.textContent = text || '';
+            }
+            function updateDownloadProgress(written, total, label) {
+                if (!_dlpVisible) return;
+                written = Math.max(0, Number(written) || 0);
+                total = Math.max(0, Number(total) || 0);
+                var now = Date.now();
+                var pct = total > 0 ? Math.min(100, written * 100 / total) : 0;
+                var shownPct = Math.floor(pct);
+                // 100ms 节流：写入块很多时不逐块重排 DOM；进度仍取最新真实字节数
+                if (now - _dlpLastPaint < 100 && shownPct < 100 && shownPct === _dlpLastPercent) return;
+                _dlpLastPaint = now;
+                _dlpLastPercent = shownPct;
+                if (_dlpFill) _dlpFill.style.width = pct.toFixed(1) + '%';
+                if (_dlpPercent) _dlpPercent.textContent = total > 0 ? (shownPct + '%') : '';
+                if (_dlpStage) {
+                    var verb = label || '正在写入';
+                    _dlpStage.textContent = total > 0
+                        ? (verb + ' ' + _dlpFormatBytes(written) + ' / ' + _dlpFormatBytes(total))
+                        : (verb + ' ' + _dlpFormatBytes(written));
+                }
+            }
+            function hideDownloadProgress() {
+                _dlpVisible = false;
+                if (_dlpModal) _dlpModal.classList.remove('active');
+            }
+
             // ===== 统一下载/保存：浏览器走 a[download]；HBuilderX 5+ 写入公共 Download/SuChat =====
             function safeDownloadName(name) {
                 var n = String(name || 'download').replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+/, '').trim();
@@ -10290,13 +10442,40 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
             }
 
             // Base64 → 二进制字符串（字符 0-255），同时保留规范化后的 Base64 供分块原生写入使用。
+            // 大文件一次性 atob 会长时间占住主线程，这里按 1MB Base64（4 的整数倍）分片解码，
+            // 每片 12ms 后 setTimeout 让出，弹窗和界面仍可响应。
+            var BASE64_DECODE_CHUNK = 1024 * 1024;
             function decodeBase64ToBinaryString(raw) {
-                var norm = normalizeBase64(raw);
-                if (!norm) throw new Error('文件数据为空或格式不受支持');
-                var bin;
-                try { bin = atob(norm); } catch (e) { throw new Error('文件数据不是有效的 Base64 编码'); }
-                if (!bin || !bin.length) throw new Error('文件数据为空或格式不受支持');
-                return { bin: bin, norm: norm };
+                return new Promise(function (resolve, reject) {
+                    var norm;
+                    try { norm = normalizeBase64(raw); } catch (e) { norm = null; }
+                    if (!norm) { reject(new Error('文件数据为空或格式不受支持')); return; }
+                    var parts = [];
+                    var offset = 0;
+                    var total = norm.length;
+                    function step() {
+                        try {
+                            var deadline = Date.now() + 12;
+                            do {
+                                var end = Math.min(offset + BASE64_DECODE_CHUNK, total);
+                                if (end < total) end -= (end - offset) % 4;
+                                if (end <= offset) throw new Error('文件数据不是有效的 Base64 编码');
+                                var piece;
+                                try { piece = atob(norm.slice(offset, end)); }
+                                catch (e) { throw new Error('文件数据不是有效的 Base64 编码'); }
+                                if (piece) parts.push(piece);
+                                offset = end;
+                            } while (offset < total && Date.now() < deadline);
+                            if (offset < total) { setTimeout(step, 0); return; }
+                            var bin = parts.join('');
+                            if (!bin || !bin.length) { reject(new Error('文件数据为空或格式不受支持')); return; }
+                            resolve({ bin: bin, norm: norm });
+                        } catch (e) {
+                            reject(e);
+                        }
+                    }
+                    setTimeout(step, 0);
+                });
             }
 
             // 把原始字节按 UTF-8 解码成文本，并做“文本→UTF-8 字节”往返校验。
@@ -10322,26 +10501,74 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
             // 写入输出流：把原始字节分块写入 Java OutputStream。
             // Native.js 单次桥接的字节流约 10KB，超过会静默返回 null 或写出 0 字节，
             // 因此按 2048 个 Base64 字符（≈1.5KB 原始字节）切块，逐块 decode 成 Java byte[] 后写出。
+            // 写入改成异步：每片最多占用主线程 12ms，然后 setTimeout 让出，避免大文件把界面卡死；
+            // onProgress(written, total) 报告的是真实已写出的字节数。
+            // 说明：HTML5+ 的 plus.* / Native.js 桥接只在主 WebView 的 JS 上下文可用，
+            // Web Worker 里拿不到 plus，所以采用“分片写入 + 定时让出主线程”的方案。
             var NATIVE_WRITE_CHUNK = 2048;
-            function writeBinaryToOutputStream(out, bin, norm) {
-                if (!window.plus || !plus.android) throw new Error('Native.js 不可用');
-                if (typeof out.write !== 'function') {
-                    try { plus.android.importClass(out); } catch (e) {}
-                }
-                if (typeof out.write !== 'function') throw new Error('输出流未桥接 write 方法');
-                var Base64 = plus.android.importClass('android.util.Base64');
-                if (!Base64 || typeof Base64.decode !== 'function') throw new Error('Base64 接口不可用');
-                var chunks = 0;
-                for (var i = 0; i < norm.length; i += NATIVE_WRITE_CHUNK) {
-                    var bytes = Base64.decode(norm.slice(i, i + NATIVE_WRITE_CHUNK), 0);
-                    if (!bytes || typeof bytes.length !== 'number' || !bytes.length) {
-                        throw new Error('第 ' + (chunks + 1) + ' 块 Base64.decode 返回空（Native.js 传输长度限制）');
+            var NATIVE_WRITE_SLICE_MS = 12;
+            function writeBinaryToOutputStream(out, bin, norm, onProgress) {
+                return new Promise(function (resolve, reject) {
+                    var Base64 = null;
+                    var total = norm ? norm.length : 0;
+                    var expected = (bin && typeof bin.length === 'number') ? bin.length : 0;
+                    var offset = 0;
+                    var chunks = 0;
+                    var written = 0;
+                    var closed = false;
+
+                    function closeStream() {
+                        if (closed) return;
+                        closed = true;
+                        try { if (out && typeof out.close === 'function') out.close(); } catch (ignore) {}
                     }
-                    out.write(bytes);
-                    chunks++;
-                }
-                if (!chunks) throw new Error('文件数据为空');
-                try { if (typeof out.flush === 'function') out.flush(); } finally { out.close(); }
+                    function fail(e) {
+                        closeStream();
+                        reject(e);
+                    }
+                    function report() {
+                        if (typeof onProgress !== 'function') return;
+                        try { onProgress(written, expected || written); } catch (ignore) {}
+                    }
+
+                    try {
+                        if (!window.plus || !plus.android) throw new Error('Native.js 不可用');
+                        if (typeof out.write !== 'function') {
+                            try { plus.android.importClass(out); } catch (e) {}
+                        }
+                        if (typeof out.write !== 'function') throw new Error('输出流未桥接 write 方法');
+                        Base64 = plus.android.importClass('android.util.Base64');
+                        if (!Base64 || typeof Base64.decode !== 'function') throw new Error('Base64 接口不可用');
+                        if (!total) throw new Error('文件数据为空');
+                    } catch (e) {
+                        fail(e);
+                        return;
+                    }
+
+                    function step() {
+                        var deadline = Date.now() + NATIVE_WRITE_SLICE_MS;
+                        try {
+                            do {
+                                var bytes = Base64.decode(norm.slice(offset, offset + NATIVE_WRITE_CHUNK), 0);
+                                if (!bytes || typeof bytes.length !== 'number' || !bytes.length) {
+                                    throw new Error('第 ' + (chunks + 1) + ' 块 Base64.decode 返回空（Native.js 传输长度限制）');
+                                }
+                                out.write(bytes);
+                                offset += NATIVE_WRITE_CHUNK;
+                                chunks++;
+                                written += bytes.length;
+                                report();
+                            } while (offset < total && Date.now() < deadline);
+
+                            if (offset < total) { setTimeout(step, 0); return; }
+                            try { if (typeof out.flush === 'function') out.flush(); } finally { closeStream(); }
+                            resolve({ bytes: written, chunks: chunks });
+                        } catch (e) {
+                            fail(e);
+                        }
+                    }
+                    setTimeout(step, 0);
+                });
             }
 
             // 读取媒体库条目当前的字节数（-1 表示当前环境拿不到，不做强校验）
@@ -10462,7 +10689,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 return '/storage/emulated/0';
             }
             // 直接写系统公共 Download/SuChat（仅 Android 9 及以下使用，需要 WRITE_EXTERNAL_STORAGE）
-            function writePublicDownloadsDirect(bin, norm, name) {
+            function writePublicDownloadsDirect(bin, norm, name, onProgress) {
                 return ensureLegacyWritePermission().then(function (ok) {
                     if (!ok) throw new Error('未授予存储权限');
                     var File = plus.android.importClass('java.io.File');
@@ -10473,29 +10700,32 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     var target = new File(dir, name);
                     plus.android.importClass(target);
                     var fos = new FileOutputStream(target);
-                    try {
-                        writeBinaryToOutputStream(fos, bin, norm);
-                    } catch (e) {
+                    return writeBinaryToOutputStream(fos, bin, norm, onProgress).then(function () {
+                        var len = target.length();
+                        var abs = target.getAbsolutePath();
+                        if (!target.exists()) throw new Error('写入后文件不存在：' + abs);
+                        if (len !== bin.length) throw new Error('实际写入 ' + len + ' 字节，应为 ' + bin.length + ' 字节');
+                        return { path: 'Download/SuChat/' + name };
+                    }).catch(function (e) {
                         try { fos.close(); } catch (ignore) {}
                         throw e;
-                    }
-                    var len = target.length();
-                    var abs = target.getAbsolutePath();
-                    if (!target.exists()) throw new Error('写入后文件不存在：' + abs);
-                    if (len !== bin.length) throw new Error('实际写入 ' + len + ' 字节，应为 ' + bin.length + ' 字节');
-                    return { path: 'Download/SuChat/' + name };
+                    });
                 });
             }
 
             // Android 10+ 通过 MediaStore 写入公共 Download/SuChat（分区存储下无需存储权限）
-            function saveBase64ToPublicDownloads(b64, name, mime) {
+            function saveBase64ToPublicDownloads(decoded, name, mime, hooks) {
                 return new Promise(function (resolve, reject) {
                     var stage = '准备数据';
+                    var onStage = hooks && hooks.onStage;
+                    var onProgress = hooks && hooks.onProgress;
+                    function setStage(s, text) {
+                        stage = s;
+                        if (typeof onStage === 'function') { try { onStage(text || s); } catch (ignore) {} }
+                    }
                     try {
                         var version = parseInt((plus.os && plus.os.version) || '0', 10) || 0;
-                        // 先解码并校验数据：无效时在创建媒体库记录前就失败，避免留下半成品
-                        stage = '解码文件数据';
-                        var decoded = decodeBase64ToBinaryString(b64);
+                        if (!decoded || !decoded.bin || !decoded.norm) throw new Error('文件数据为空或格式不受支持');
                         var bin = decoded.bin, norm = decoded.norm;
 
                         if (version >= 10) {
@@ -10515,13 +10745,13 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                             if (missing.length) throw new Error('ContentResolver 未桥接，缺少：' + missing.join('/'));
 
                             // 同名文件被删除后，媒体库可能残留记录；不清理会让新文件被自动改名成 name (1).txt
-                            stage = '清理旧记录';
+                            setStage('清理旧记录', '正在清理旧文件记录…');
                             _cleanupStaleMediaRows(resolver, Uri, name);
 
                             var uri = null, out = null;
                             try {
                                 // MediaStore 列名用字符串常量：嵌套类静态字段在 Native.js 下跨版本不稳定
-                                stage = '创建媒体库文件';
+                                setStage('创建媒体库文件', '正在创建文件记录…');
                                 var values = new ContentValues();
                                 plus.android.importClass(values);
                                 if (typeof values.put !== 'function') throw new Error('ContentValues.put 未桥接');
@@ -10532,17 +10762,25 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                 uri = resolver.insert(Uri.parse('content://media/external/downloads'), values);
                                 if (!uri) throw new Error('媒体库 insert 返回空');
 
-                                stage = '打开写入流';
+                                setStage('打开写入流', '正在打开写入通道…');
                                 out = resolver.openOutputStream(uri);
                                 if (!out) throw new Error('openOutputStream 返回空');
                                 // 返回的流实例同样需要导入，才能调用 write/flush/close
                                 plus.android.importClass(out);
+                            } catch (e) {
+                                // 失败时清理半成品，避免留下 is_pending=1 的隐藏文件
+                                if (out) { try { out.close(); } catch (ignore) {} }
+                                if (uri) { try { resolver.delete(uri, null, null); } catch (ignore) {} }
+                                reject(new Error('媒体库失败（' + stage + '）：' + normalizeNativeError(e)));
+                                return;
+                            }
 
-                                stage = '写入文件';
-                                writeBinaryToOutputStream(out, bin, norm);
+                            // 异步分片写入：写入过程会定时让出主线程，进度按真实字节回报
+                            setStage('写入文件', '正在写入文件…');
+                            writeBinaryToOutputStream(out, bin, norm, onProgress).then(function () {
                                 out = null;
 
-                                stage = '发布文件';
+                                setStage('发布文件', '正在发布文件…');
                                 var done = new ContentValues();
                                 plus.android.importClass(done);
                                 if (typeof done.put !== 'function') throw new Error('ContentValues.put 未桥接');
@@ -10555,7 +10793,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                 }
 
                                 // 按真实落盘大小校验，确认字节真的写进去了
-                                stage = '校验文件大小';
+                                setStage('校验文件大小', '正在校验文件大小…');
                                 var expected = bin.length;
                                 var actual = getMediaFileSize(resolver, uri);
                                 if (actual < 0) throw new Error('无法读取落盘大小，无法确认写入成功');
@@ -10564,7 +10802,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                 }
                                 // 二次确认：记录已发布（is_pending=0），并取回真实文件名。
                                 // 只有确认后才能提示成功，避免“提示已保存但目录里没有文件”。
-                                stage = '确认发布结果';
+                                setStage('确认发布结果', '正在确认保存结果…');
                                 var row = _readMediaRow(resolver, uri);
                                 var pendingNum = row ? Number(row.pending) : NaN;
                                 if (isFinite(pendingNum) && pendingNum > 0) {
@@ -10578,19 +10816,18 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                 var actualName = (row && row.displayName) ? row.displayName : name;
                                 var publicPath = ((row && row.relativePath) || 'Download/SuChat').replace(/^\/+|\/+$/g, '') + '/' + actualName;
                                 resolve({ path: publicPath, displayName: actualName, renamed: actualName !== name });
-                                return;
-                            } catch (e) {
+                            }).catch(function (e) {
                                 // 失败时清理半成品，避免留下 is_pending=1 的隐藏文件
                                 if (out) { try { out.close(); } catch (ignore) {} }
                                 if (uri) { try { resolver.delete(uri, null, null); } catch (ignore) {} }
                                 reject(new Error('媒体库失败（' + stage + '）：' + normalizeNativeError(e)));
-                                return;
-                            }
+                            });
+                            return;
                         }
 
                         // Android 9 及以下：直接写入公共目录（需要 WRITE_EXTERNAL_STORAGE 运行时权限）
-                        stage = '写入公共下载目录';
-                        writePublicDownloadsDirect(bin, norm, name).then(function (r) {
+                        setStage('写入公共下载目录', '正在写入公共下载目录…');
+                        writePublicDownloadsDirect(bin, norm, name, onProgress).then(function (r) {
                             resolve(r);
                         }).catch(function (e) {
                             reject(new Error('写入公共下载目录失败：' + normalizeNativeError(e)));
@@ -10602,7 +10839,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
             }
 
             // 路径 3：系统下载器（仅 http/https 源；写完同样校验字节数）
-            function plusDownloader(url, name, expectedSize) {
+            function plusDownloader(url, name, expectedSize, hooks) {
                 return new Promise(function (resolve, reject) {
                     try {
                         if (!plus.downloader || typeof plus.downloader.createDownload !== 'function') {
@@ -10623,6 +10860,17 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                                 }, function (e) { reject(new Error('解析下载文件失败：' + normalizeNativeError(e))); });
                             } catch (e) { reject(e); }
                         });
+                        // plus.downloader 自带下载字节数，可用于真实进度；拿不到 totalSize 时只显示阶段文字
+                        try {
+                            if (hooks && typeof hooks.onStage === 'function') hooks.onStage('正在下载文件…');
+                            if (hooks && typeof hooks.onProgress === 'function' && typeof task.addEventListener === 'function') {
+                                task.addEventListener('statechanged', function (t) {
+                                    try {
+                                        if (t && t.totalSize > 0) hooks.onProgress(t.downloadedSize || 0, t.totalSize);
+                                    } catch (ignore) {}
+                                });
+                            }
+                        } catch (ignore) {}
                         task.start();
                     } catch (e) { reject(e); }
                 });
@@ -10785,7 +11033,19 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 _dlAttempted = [];
                 _dlLastFail = '';
                 var isHttpSource = /^https?:/i.test(String(source));
-                return fetchAsBase64(source).catch(function (fetchErr) {
+                var writeHooks = {
+                    onStage: function (text) { setDownloadStage(text); },
+                    onProgress: function (written, total) { updateDownloadProgress(written, total, '正在写入'); }
+                };
+                var downloadHooks = {
+                    onStage: function (text) { setDownloadStage(text); },
+                    onProgress: function (written, total) { updateDownloadProgress(written, total, '正在下载'); }
+                };
+                showDownloadProgress(name);
+                // 先让出一帧，确保进度弹窗在开始读取/解码大文件前已经绘制出来
+                return new Promise(function (resolve) { setTimeout(resolve, 20); }).then(function () {
+                    return fetchAsBase64(source);
+                }).catch(function (fetchErr) {
                     // 远程 http(s) 源读不出字节（CORS/证书/跨域等）时，直接交给系统下载器；
                     // 这种场景拿不到期望大小，落盘后只能记录实际大小（不做等值校验）
                     if (!isHttpSource) throw fetchErr;
@@ -10793,31 +11053,34 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                 }).then(function (data) {
                     if (!data) {
                         return _tryDownloadPath('downloader', function () {
-                            return plusDownloader(source, name, null);
+                            return plusDownloader(source, name, null, downloadHooks);
                         }).then(function (r) {
                             if (r) return { via: 'downloader', path: r.path };
                             return null;
                         });
                     }
-                    var decoded = decodeBase64ToBinaryString(data.b64);
+                    setDownloadStage('正在解码文件数据…');
+                    return decodeBase64ToBinaryString(data.b64).then(function (decoded) {
                     // atob 得到的二进制字符串每个字符就是一个字节，所以 bin.length 即真实字节数
                     expected = decoded.bin.length;
                     var mime = data.mime || 'application/octet-stream';
                     _lastFileMime = mime;
                     _lastFileBin = decoded.bin;
                     return _tryDownloadPath('mediastore', function () {
-                        return saveBase64ToPublicDownloads(data.b64, name, mime).then(function (r) {
+                        return saveBase64ToPublicDownloads(decoded, name, mime, writeHooks).then(function (r) {
                             return { path: r.path, displayName: r.displayName, renamed: r.renamed };
                         });
                     }).then(function (r1) {
                         if (r1) return { via: 'mediastore', path: r1.path, displayName: r1.displayName, renamed: r1.renamed };
+                        setDownloadStage('媒体库保存失败，正在尝试备用方式…');
                         return _tryDownloadPath('plusio', function () {
                             return plusIoWriteFile(decoded, name, expected);
                         }).then(function (r2) {
                             if (r2) return { via: 'plusio', path: r2.path };
                             if (!isHttpSource) return null;
+                            setDownloadStage('正在调用系统下载器…');
                             return _tryDownloadPath('downloader', function () {
-                                return plusDownloader(source, name, expected);
+                                return plusDownloader(source, name, expected, downloadHooks);
                             }).then(function (r3) {
                                 if (!r3) return null;
                                 return _tryDownloadPath('share', function () {
@@ -10829,7 +11092,9 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                             });
                         });
                     });
+                    });
                 }).then(function (res) {
+                    hideDownloadProgress();
                     if (!res) throw new Error('所有写入方式均失败');
                     if (res.via === 'mediastore') {
                         if (res.renamed) {
@@ -10849,6 +11114,7 @@ if(n&&!eM.validateId(n)){this._delayedAbort(E.InvalidID,`ID "${n}" is invalid`);
                     }
                     return true;
                 }).catch(function () {
+                    hideDownloadProgress();
                     var tried = _dlAttempted.length ? ('已尝试 ' + _dlAttempted.length + ' 种保存方式') : '未找到可用的保存方式';
                     var last = _dlLastFail ? ('，最后失败：' + (_dlLastFail.length > 140 ? _dlLastFail.slice(0, 140) + '…' : _dlLastFail)) : '';
                     // 文本类内容：不依赖原生写文件，直接把文本交给系统分享（可选“保存到文件/笔记/邮件”）
